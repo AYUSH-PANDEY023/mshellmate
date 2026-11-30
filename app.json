@@ -6,6 +6,7 @@
     "scheme": "shellmate",
     "orientation": "default",
     "userInterfaceStyle": "dark",
+    "newArchEnabled": false,
     "experiments": {
       "tsconfigPaths": true
     },

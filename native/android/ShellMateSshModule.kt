@@ -29,10 +29,17 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     private val executor = Executors.newCachedThreadPool()
 
     private fun emit(event: String, params: WritableMap) {
-        reactContext
-            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-            .emit(event, params)
+        try {
+            if (reactContext.hasActiveReactInstance()) {
+                reactContext
+                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit(event, params)
+            }
+        } catch (_: Throwable) {}
     }
+
+    @ReactMethod fun addListener(eventName: String) {}
+    @ReactMethod fun removeListeners(count: Int) {}
 
     private fun sha256Fingerprint(rawKey: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(rawKey)
