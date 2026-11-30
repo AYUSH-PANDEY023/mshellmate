@@ -1,18 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="neon" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#A855F7"/>
-      <stop offset="100%" stop-color="#F472B6"/>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EBF2F7"/>
     </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#A855F7" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#050507" stop-opacity="0"/>
+    <radialGradient id="eyeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7DF9FF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#49B6B0" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect width="1024" height="1024" fill="#050507"/>
-  <rect width="1024" height="1024" fill="url(#glow)"/>
-  <rect x="96" y="96" width="832" height="832" rx="180" fill="#0B0B0F" stroke="#23232E" stroke-width="10"/>
-  <path d="M250 720 V290 L512 520 L774 290 V720" fill="none" stroke="url(#neon)" stroke-width="58" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M395 570 L490 645 L395 720" fill="none" stroke="url(#neon)" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/>
-  <line x1="535" y1="720" x2="660" y2="720" stroke="#F472B6" stroke-width="46" stroke-linecap="round"/>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- Seashell Fan Ribs -->
+  <g stroke="#163853" stroke-width="20" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M512 650 L235 480 C185 415 215 320 295 315 L512 580 Z" fill="#49B6B0"/>
+    <path d="M512 650 L295 315 C270 225 355 155 435 190 L512 560 Z" fill="#F48464"/>
+    <path d="M512 650 L435 190 C445 100 579 100 589 190 L512 560 Z" fill="#49B6B0"/>
+    <path d="M512 650 L589 190 C669 155 754 225 729 315 L512 580 Z" fill="#F48464"/>
+    <path d="M512 650 L729 315 C809 320 839 415 789 480 L512 650 Z" fill="#3299A1"/>
+    <!-- Base pedestal -->
+    <path d="M355 590 L355 670 Q355 695 385 695 L639 695 Q669 695 669 670 L669 590 Z" fill="#F48464"/>
+    <!-- Spiral Swirl Body -->
+    <path d="M530 695 C430 695 395 605 425 530 C455 455 555 430 630 455 C705 480 735 555 695 625 C655 690 560 710 495 675 C445 648 440 575 485 545 C525 520 575 545 570 590 C566 620 535 632 515 618" fill="#3BA8A8"/>
+    <!-- Terminal Visor Band -->
+    <rect x="655" y="452" width="160" height="86" rx="34" fill="#163853"/>
+  </g>
+  <!-- Glowing Eye -->
+  <circle cx="645" cy="495" r="74" fill="url(#eyeGlow)"/>
+  <circle cx="645" cy="495" r="58" fill="#E8FFFE" stroke="#163853" stroke-width="18"/>
+  <circle cx="655" cy="495" r="34" fill="#163853"/>
+  <circle cx="640" cy="480" r="12" fill="#FFFFFF"/>
+  <!-- Terminal Prompt >_ -->
+  <path d="M726 476 L754 495 L726 514" fill="none" stroke="#8CE8E8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="766" y1="514" x2="794" y2="514" stroke="#8CE8E8" stroke-width="12" stroke-linecap="round"/>
+  <!-- Brand Wordmark -->
+  <text x="512" y="855" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="800" font-size="112" letter-spacing="-2">
+    <tspan fill="#1E868C">Mshell</tspan><tspan fill="#EC7456">Mate</tspan>
+  </text>
 </svg>

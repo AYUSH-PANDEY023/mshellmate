@@ -15,7 +15,7 @@
       "package": "com.ayushpandey.shellmate",
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
-        "backgroundColor": "#050507"
+        "backgroundColor": "#F4F7FA"
       },
       "permissions": [
         "android.permission.INTERNET",

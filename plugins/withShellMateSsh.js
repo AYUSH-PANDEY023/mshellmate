@@ -1,8 +1,31 @@
-const { withAppBuildGradle, withMainApplication, withDangerousMod } = require("@expo/config-plugins");
+const { withAndroidManifest, withAppBuildGradle, withMainApplication, withDangerousMod } = require("@expo/config-plugins");
 const fs = require("fs");
 const path = require("path");
 
 module.exports = function withShellMateSsh(config) {
+  config = withAndroidManifest(config, (cfg) => {
+    const manifest = cfg.modResults.manifest;
+    const perms = manifest["uses-permission"] || [];
+    if (!perms.some((p) => p.$?.["android:name"] === "android.permission.FOREGROUND_SERVICE_DATA_SYNC")) {
+      perms.push({ $: { "android:name": "android.permission.FOREGROUND_SERVICE_DATA_SYNC" } });
+    }
+    manifest["uses-permission"] = perms;
+    const app = manifest.application?.[0];
+    if (app) {
+      app.service = app.service || [];
+      if (!app.service.some((s) => s.$?.["android:name"] === "com.ayushpandey.shellmate.ssh.SshKeepAliveService")) {
+        app.service.push({
+          $: {
+            "android:name": "com.ayushpandey.shellmate.ssh.SshKeepAliveService",
+            "android:foregroundServiceType": "dataSync",
+            "android:exported": "false",
+          },
+        });
+      }
+    }
+    return cfg;
+  });
+
   config = withAppBuildGradle(config, (cfg) => {
     let c = cfg.modResults.contents;
     if (!c.includes("com.github.mwiede:jsch")) {
@@ -40,12 +63,9 @@ module.exports = function withShellMateSsh(config) {
   config = withDangerousMod(config, [
     "android",
     async (cfg) => {
-      const destDir = path.join(
-        cfg.modRequest.platformProjectRoot,
-        "app/src/main/java/com/ayushpandey/shellmate/ssh"
-      );
+      const destDir = path.join(cfg.modRequest.platformProjectRoot, "app/src/main/java/com/ayushpandey/shellmate/ssh");
       fs.mkdirSync(destDir, { recursive: true });
-      for (const file of ["ShellMateSshModule.kt", "ShellMateSshPackage.kt"]) {
+      for (const file of ["ShellMateSshModule.kt", "ShellMateSshPackage.kt", "SshKeepAliveService.kt"]) {
         fs.copyFileSync(path.join(cfg.modRequest.projectRoot, "native/android", file), path.join(destDir, file));
       }
       return cfg;

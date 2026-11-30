@@ -445,4 +445,23 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
             } catch (e: Throwable) { promise.reject("DISCONNECT_ERR", e.message, e) }
         }
     }
+    @ReactMethod
+    fun startKeepAlive(label: String) {
+        try {
+            val i = android.content.Intent(reactContext, SshKeepAliveService::class.java)
+            i.putExtra("label", label)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                reactContext.startForegroundService(i)
+            } else {
+                reactContext.startService(i)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    @ReactMethod
+    fun stopKeepAlive() {
+        try {
+            reactContext.stopService(android.content.Intent(reactContext, SshKeepAliveService::class.java))
+        } catch (_: Throwable) {}
+    }
 }
