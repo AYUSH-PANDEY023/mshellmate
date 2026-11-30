@@ -1,4 +1,5 @@
 import "../src/crashCatcher";
+import { ThemeProvider } from "@/theme";
 import React, { Component, useEffect, useState } from "react";
 import { Alert, NativeModules, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { Stack } from "expo-router";
@@ -62,7 +63,7 @@ export default function RootLayout() {
   return (
     <AppErrorBoundary>
       <StatusBar style="light" />
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#05070E" } }} />
+      <ThemeProvider><ThemeProvider><Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#05070E" } }} /></ThemeProvider>
     </AppErrorBoundary>
   );
 }

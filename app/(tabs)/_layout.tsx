@@ -1,23 +1,62 @@
 import React from "react";
 import { Tabs } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import { useTheme } from "@/theme";
 
 export default function TabLayout() {
+  const { colors } = useTheme();
   return (
     <Tabs
       screenOptions={{
-        headerStyle: { backgroundColor: "#0B1020" },
-        headerTintColor: "#F8FAFC",
-        tabBarStyle: { backgroundColor: "#0B1020", borderTopColor: "#1E293B" },
-        tabBarActiveTintColor: "#A855F7",
-        tabBarInactiveTintColor: "#64748B",
+        headerStyle: { backgroundColor: colors.bgSurface },
+        headerTintColor: colors.textPrimary,
+        headerShadowVisible: false,
+        tabBarStyle: {
+          backgroundColor: colors.bgSurface,
+          borderTopColor: colors.borderSubtle,
+          height: 62,
+          paddingBottom: 8,
+          paddingTop: 6,
+        },
+        tabBarActiveTintColor: colors.accentPrimary,
+        tabBarInactiveTintColor: colors.textSecondary,
       }}
     >
-      <Tabs.Screen name="index" options={{ title: "Hosts" }} />
-      <Tabs.Screen name="terminal" options={{ title: "Terminal" }} />
-      <Tabs.Screen name="sftp" options={{ title: "SFTP" }} />
-      <Tabs.Screen name="editor" options={{ title: "Editor" }} />
-      <Tabs.Screen name="monitor" options={{ title: "Monitor" }} />
-      <Tabs.Screen name="ai" options={{ title: "AI & Ops" }} />
+      <Tabs.Screen
+        name="index"
+        options={{
+          title: "Hosts",
+          tabBarIcon: ({ color, size }) => <Ionicons name="server-outline" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="terminal"
+        options={{
+          title: "Terminal",
+          tabBarIcon: ({ color, size }) => <Ionicons name="terminal-outline" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="sftp"
+        options={{
+          title: "Files",
+          tabBarIcon: ({ color, size }) => <Ionicons name="folder-outline" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="editor"
+        options={{
+          title: "Editor",
+          tabBarIcon: ({ color, size }) => <Ionicons name="code-slash-outline" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="ai"
+        options={{
+          title: "AI & Ops",
+          tabBarIcon: ({ color, size }) => <Ionicons name="sparkles-outline" size={size} color={color} />,
+        }}
+      />
     </Tabs>
   );
 }

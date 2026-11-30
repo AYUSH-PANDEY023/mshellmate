@@ -1,29 +1,75 @@
-import React, { useEffect, useState } from "react";
-import { Alert, FlatList, Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import React, { useEffect, useMemo, useState } from "react";
+import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { deleteHost, listHosts, upsertHost } from "@/services/database";
 import { SecureStorage } from "@/services/secureStorage";
 import { connectHost, generateKeyPair, startShell } from "@/services/sshService";
 import { useAppStore } from "@/store/useAppStore";
-import type { HostConfig } from "@/types/ssh";
+import { Button, Card, CenteredContainer, Chip, EmptyState, ResponsiveRow, Sheet } from "@/components/ui";
+import { useResponsive } from "@/responsive";
+import { RADII, SPACING, TOUCH_TARGET_MIN, TYPOGRAPHY, useTheme } from "@/theme";
+import { pickSshPrivateKeyFile } from "@/utils/keyFilePicker";
+import type { AuthMethod, HostConfig } from "@/types/ssh";
 
 export default function HostsScreen() {
   const router = useRouter();
+  const { colors } = useTheme();
+  const { gridColumns } = useResponsive();
   const { hosts, setHosts, addSession, updateSession } = useAppStore();
-  const [modalOpen, setModalOpen] = useState(false);
+
+  const [search, setSearch] = useState("");
+  const [groupFilter, setGroupFilter] = useState("All");
+  const [sheetOpen, setSheetOpen] = useState(false);
+
   const [label, setLabel] = useState("");
   const [host, setHost] = useState("");
   const [port, setPort] = useState("22");
   const [username, setUsername] = useState("ubuntu");
+  const [authTab, setAuthTab] = useState<AuthMethod>("password");
   const [password, setPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
+  const [keyFileName, setKeyFileName] = useState("");
+  const [passphrase, setPassphrase] = useState("");
 
   const reload = async () => setHosts(await listHosts());
   useEffect(() => { void reload(); }, []);
 
+  const groups = useMemo(() => {
+    const set = new Set<string>(["All"]);
+    for (const h of hosts) set.add(h.groupName || "Servers");
+    return Array.from(set);
+  }, [hosts]);
+
+  const filteredHosts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return hosts.filter((h) => {
+      if (groupFilter !== "All" && (h.groupName || "Servers") !== groupFilter) return false;
+      if (!q) return true;
+      return (
+        h.label.toLowerCase().includes(q) ||
+        h.host.toLowerCase().includes(q) ||
+        h.username.toLowerCase().includes(q)
+      );
+    });
+  }, [hosts, search, groupFilter]);
+
+  const handleUploadKeyFile = async () => {
+    try {
+      const picked = await pickSshPrivateKeyFile();
+      if (!picked) return;
+      setAuthTab("key");
+      setPrivateKey(picked.content);
+      setKeyFileName(picked.name);
+      Alert.alert("SSH Key Loaded", `${picked.name} loaded safely into form.`);
+    } catch (e: any) {
+      Alert.alert("Key Upload Failed", e?.message || "Could not read key file.");
+    }
+  };
+
   const handleSave = async () => {
     if (!label.trim() || !host.trim() || !username.trim()) {
-      Alert.alert("Missing fields", "Label, Host, and Username are required.");
+      Alert.alert("Missing Fields", "Label, Host, and Username are required.");
       return;
     }
     const id = `h_${Date.now()}`;
@@ -33,33 +79,38 @@ export default function HostsScreen() {
       host: host.trim(),
       port: Number(port) || 22,
       username: username.trim(),
-      authMethod: privateKey.trim() ? "key" : "password",
+      authMethod: authTab,
       groupName: "Servers",
-      tags: [],
-      color: "#7C3AED",
+      tags: keyFileName ? [keyFileName] : [],
+      color: colors.accentPrimary,
       keepAliveMs: 15000,
       autoReconnect: true,
       portForwards: [],
       createdAt: Date.now(),
     };
     await upsertHost(item);
-    if (password) await SecureStorage.setSecret(SecureStorage.hostPasswordKey(id), password);
-    if (privateKey.trim()) await SecureStorage.setSecret(SecureStorage.hostPrivateKey(id), privateKey.trim());
-    setModalOpen(false);
-    setLabel(""); setHost(""); setPassword(""); setPrivateKey("");
+    if (authTab === "password" && password) {
+      await SecureStorage.setSecret(SecureStorage.hostPasswordKey(id), password);
+    }
+    if (authTab === "key" && privateKey.trim()) {
+      await SecureStorage.setSecret(SecureStorage.hostPrivateKey(id), privateKey.trim());
+      if (passphrase) await SecureStorage.setSecret(SecureStorage.hostPassphraseKey(id), passphrase);
+    }
+    setSheetOpen(false);
+    setLabel(""); setHost(""); setPassword(""); setPrivateKey(""); setKeyFileName(""); setPassphrase("");
     await reload();
   };
 
   const handleConnect = async (item: HostConfig) => {
     const sessionId = `s_${Date.now()}`;
     addSession({ sessionId, hostId: item.id, label: item.label, status: "connecting" });
-    router.push("/(tabs)/terminal");
+    router.navigate("/(tabs)/terminal");
     try {
       await connectHost(sessionId, item, hosts, (p) =>
         new Promise((resolve) => {
-          const title = p.status === "mismatch" ? "⚠️ HOST KEY CHANGED!" : "Trust Host Key?";
-          Alert.alert(title, `Fingerprint:\n${p.fingerprint}`, [
-            { text: "Reject", style: "cancel", onPress: () => resolve(false) },
+          const title = p.status === "mismatch" ? "Host Key Changed" : "Verify Host Key";
+          Alert.alert(title, `SHA256 Fingerprint:\n${p.fingerprint}`, [
+            { text: "Disconnect", style: "cancel", onPress: () => resolve(false) },
             { text: "Trust & Connect", onPress: () => resolve(true) },
           ]);
         })
@@ -71,79 +122,166 @@ export default function HostsScreen() {
     }
   };
 
+  const cols = gridColumns(300);
+
   return (
-    <View style={styles.root}>
-      <FlatList
-        data={hosts}
-        keyExtractor={(x) => x.id}
-        ListEmptyComponent={<Text style={styles.empty}>No hosts yet. Tap + Add Host to start.</Text>}
-        renderItem={({ item }) => (
-          <TouchableOpacity style={styles.card} onPress={() => void handleConnect(item)} onLongPress={() => {
-            Alert.alert("Delete Host?", item.label, [
-              { text: "Cancel", style: "cancel" },
-              { text: "Delete", style: "destructive", onPress: async () => { await deleteHost(item.id); await reload(); } },
-            ]);
-          }}>
-            <View style={[styles.dot, { backgroundColor: item.color }]} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.cardTitle}>{item.label}</Text>
-              <Text style={styles.cardSub}>{item.username}@{item.host}:{item.port}</Text>
-            </View>
-            <Text style={styles.connectBadge}>Connect →</Text>
-          </TouchableOpacity>
-        )}
-      />
-
-      <TouchableOpacity style={styles.fab} onPress={() => setModalOpen(true)}>
-        <Text style={styles.fabText}>+ Add Host</Text>
-      </TouchableOpacity>
-
-      <Modal visible={modalOpen} animationType="slide" transparent>
-        <View style={styles.modalBg}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>New SSH Host</Text>
-            <TextInput placeholder="Label (e.g. EC2 Prod)" placeholderTextColor="#64748B" style={styles.input} value={label} onChangeText={setLabel} />
-            <TextInput placeholder="Host / IP" placeholderTextColor="#64748B" style={styles.input} value={host} onChangeText={setHost} autoCapitalize="none" />
-            <TextInput placeholder="Port (22)" placeholderTextColor="#64748B" style={styles.input} value={port} onChangeText={setPort} keyboardType="numeric" />
-            <TextInput placeholder="Username" placeholderTextColor="#64748B" style={styles.input} value={username} onChangeText={setUsername} autoCapitalize="none" />
-            <TextInput placeholder="Password (optional)" placeholderTextColor="#64748B" style={styles.input} value={password} onChangeText={setPassword} secureTextEntry />
-            <TextInput placeholder="Private Key PEM/OpenSSH (optional)" placeholderTextColor="#64748B" style={[styles.input, { height: 72 }]} value={privateKey} onChangeText={setPrivateKey} multiline />
-            <TouchableOpacity style={styles.genBtn} onPress={async () => {
-              try {
-                const kp = await generateKeyPair("ED25519", "shellmate@android");
-                setPrivateKey(kp.privateKey);
-                Alert.alert("ED25519 Key Generated", `Public key:\n${kp.publicKey}`);
-              } catch (e: any) { Alert.alert("Keygen", e?.message || "Use dev client"); }
-            }}>
-              <Text style={styles.genText}>🔑 Generate In-App ED25519 Key</Text>
-            </TouchableOpacity>
-            <View style={{ flexDirection: "row", gap: 10 }}>
-              <TouchableOpacity style={[styles.saveBtn, { backgroundColor: "#334155", flex: 1 }]} onPress={() => setModalOpen(false)}><Text style={styles.saveText}>Cancel</Text></TouchableOpacity>
-              <TouchableOpacity style={[styles.saveBtn, { flex: 1 }]} onPress={() => void handleSave()}><Text style={styles.saveText}>Save Host</Text></TouchableOpacity>
-            </View>
-          </View>
+    <View style={[styles.root, { backgroundColor: colors.bgCanvas }]}>
+      <CenteredContainer style={{ flex: 1 }}>
+        <View style={[styles.searchBox, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle }]}>
+          <Ionicons name="search-outline" size={18} color={colors.textSecondary} />
+          <TextInput
+            placeholder="Search hosts, IPs, usernames..."
+            placeholderTextColor={colors.textSecondary}
+            value={search}
+            onChangeText={setSearch}
+            style={[TYPOGRAPHY.body, { flex: 1, color: colors.textPrimary, marginLeft: SPACING.sm }]}
+          />
         </View>
-      </Modal>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={{ gap: SPACING.sm }}>
+          {groups.map((g) => (
+            <Chip key={g} label={g} active={groupFilter === g} onPress={() => setGroupFilter(g)} />
+          ))}
+        </ScrollView>
+
+        <FlatList
+          key={cols}
+          numColumns={cols}
+          data={filteredHosts}
+          keyExtractor={(x) => x.id}
+          contentContainerStyle={{ paddingBottom: 96, gap: SPACING.md }}
+          columnWrapperStyle={cols > 1 ? { gap: SPACING.md } : undefined}
+          ListEmptyComponent={
+            <EmptyState
+              title="No Servers Yet"
+              description="Add your first SSH host with password, generated key, or uploaded .pem file."
+              actionLabel="Add Host"
+              onAction={() => setSheetOpen(true)}
+            />
+          }
+          renderItem={({ item }) => (
+            <Pressable
+              style={{ flex: 1 }}
+              onPress={() => void handleConnect(item)}
+              onLongPress={() =>
+                Alert.alert("Delete Host", `Remove ${item.label}?`, [
+                  { text: "Cancel", style: "cancel" },
+                  { text: "Delete", style: "destructive", onPress: async () => { await deleteHost(item.id); await reload(); } },
+                ])
+              }
+            >
+              <Card stripeColor={item.color || colors.accentPrimary}>
+                <View style={styles.cardRow}>
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.statusRow}>
+                      <View style={[styles.dot, { backgroundColor: colors.statusOk }]} />
+                      <Text style={[TYPOGRAPHY.titleMd, { color: colors.textPrimary, flexShrink: 1 }]}>
+                        {item.label}
+                      </Text>
+                    </View>
+                    <Text style={[TYPOGRAPHY.mono, { color: colors.textSecondary, marginTop: SPACING.xs }]}>
+                      {item.username}@{item.host}:{item.port}
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward-outline" size={20} color={colors.accentPrimary} />
+                </View>
+              </Card>
+            </Pressable>
+          )}
+        />
+      </CenteredContainer>
+
+      <Pressable
+        onPress={() => setSheetOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel="Add Host"
+        style={[styles.fab, { backgroundColor: colors.accentPrimary }]}
+      >
+        <Ionicons name="add-outline" size={26} color={colors.onAccent} />
+      </Pressable>
+
+      <Sheet visible={sheetOpen} title="Add SSH Host" onClose={() => setSheetOpen(false)}>
+        <TextInput placeholder="Label (e.g. AWS Mumbai Prod)" placeholderTextColor={colors.textSecondary} style={[styles.input, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={label} onChangeText={setLabel} />
+        <TextInput placeholder="Host / IP Address" placeholderTextColor={colors.textSecondary} style={[styles.input, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={host} onChangeText={setHost} autoCapitalize="none" />
+        <ResponsiveRow gap={SPACING.sm}>
+          <TextInput placeholder="Port (22)" placeholderTextColor={colors.textSecondary} style={[styles.input, { flex: 1, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={port} onChangeText={setPort} keyboardType="numeric" />
+          <TextInput placeholder="Username" placeholderTextColor={colors.textSecondary} style={[styles.input, { flex: 2, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={username} onChangeText={setUsername} autoCapitalize="none" />
+        </ResponsiveRow>
+
+        <ResponsiveRow gap={SPACING.sm} style={{ marginBottom: SPACING.md }}>
+          <Chip label="Password" active={authTab === "password"} onPress={() => setAuthTab("password")} style={{ flex: 1 }} />
+          <Chip label="SSH Key" active={authTab === "key"} onPress={() => setAuthTab("key")} style={{ flex: 1 }} />
+        </ResponsiveRow>
+
+        {authTab === "password" ? (
+          <TextInput placeholder="Password" placeholderTextColor={colors.textSecondary} style={[styles.input, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={password} onChangeText={setPassword} secureTextEntry />
+        ) : (
+          <View style={{ gap: SPACING.sm, marginBottom: SPACING.md }}>
+            <ResponsiveRow gap={SPACING.sm} stackOnCompact>
+              <Button label="Upload Key File (.pem)" variant="secondary" onPress={() => void handleUploadKeyFile()} style={{ flex: 1 }} />
+              <Button
+                label="Generate ED25519"
+                variant="secondary"
+                onPress={async () => {
+                  try {
+                    const kp = await generateKeyPair("ED25519", "shellmate@android");
+                    setPrivateKey(kp.privateKey);
+                    setKeyFileName("generated_ed25519");
+                    Alert.alert("Key Generated", kp.publicKey);
+                  } catch (e: any) {
+                    Alert.alert("Keygen", e?.message || "Failed");
+                  }
+                }}
+                style={{ flex: 1 }}
+              />
+            </ResponsiveRow>
+            {keyFileName ? <Text style={[TYPOGRAPHY.mono, { color: colors.statusOk }]}>Loaded: {keyFileName}</Text> : null}
+            <TextInput placeholder="Or paste PEM / OpenSSH Private Key" placeholderTextColor={colors.textSecondary} style={[styles.input, { minHeight: 84, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={privateKey} onChangeText={setPrivateKey} multiline />
+            <TextInput placeholder="Key Passphrase (optional)" placeholderTextColor={colors.textSecondary} style={[styles.input, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={passphrase} onChangeText={setPassphrase} secureTextEntry />
+          </View>
+        )}
+
+        <ResponsiveRow gap={SPACING.sm}>
+          <Button label="Cancel" variant="secondary" onPress={() => setSheetOpen(false)} style={{ flex: 1 }} />
+          <Button label="Save Host" variant="primary" onPress={() => void handleSave()} style={{ flex: 1 }} />
+        </ResponsiveRow>
+      </Sheet>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#05070E", padding: 14 },
-  empty: { color: "#64748B", textAlign: "center", marginTop: 60, fontSize: 15 },
-  card: { flexDirection: "row", alignItems: "center", backgroundColor: "#0F172A", padding: 14, borderRadius: 12, marginBottom: 10, borderWidth: 1, borderColor: "#1E293B" },
-  dot: { width: 10, height: 10, borderRadius: 5, marginRight: 12 },
-  cardTitle: { color: "#F8FAFC", fontSize: 16, fontWeight: "700" },
-  cardSub: { color: "#94A3B8", fontSize: 12, marginTop: 2 },
-  connectBadge: { color: "#A855F7", fontWeight: "700", fontSize: 13 },
-  fab: { position: "absolute", right: 18, bottom: 18, backgroundColor: "#7C3AED", paddingHorizontal: 18, paddingVertical: 13, borderRadius: 999 },
-  fabText: { color: "#FFF", fontWeight: "700" },
-  modalBg: { flex: 1, backgroundColor: "rgba(0,0,0,0.75)", justifyContent: "center", padding: 18 },
-  modalCard: { backgroundColor: "#0F172A", borderRadius: 16, padding: 16, borderWidth: 1, borderColor: "#334155" },
-  modalTitle: { color: "#FFF", fontSize: 18, fontWeight: "700", marginBottom: 12 },
-  input: { backgroundColor: "#1E293B", color: "#FFF", borderRadius: 8, padding: 10, marginBottom: 8 },
-  genBtn: { backgroundColor: "#1E1B4B", padding: 10, borderRadius: 8, alignItems: "center", marginBottom: 12 },
-  genText: { color: "#C4B5FD", fontWeight: "700", fontSize: 12 },
-  saveBtn: { backgroundColor: "#7C3AED", padding: 12, borderRadius: 8, alignItems: "center" },
-  saveText: { color: "#FFF", fontWeight: "700" },
+  root: { flex: 1, padding: SPACING.lg },
+  searchBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: TOUCH_TARGET_MIN,
+    paddingHorizontal: SPACING.md,
+    borderRadius: RADII.input,
+    borderWidth: 1,
+    marginBottom: SPACING.md,
+  },
+  chipRow: { maxHeight: 44, marginBottom: SPACING.md },
+  cardRow: { flexDirection: "row", alignItems: "center", gap: SPACING.md },
+  statusRow: { flexDirection: "row", alignItems: "center", gap: SPACING.sm },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  fab: {
+    position: "absolute",
+    right: SPACING.lg,
+    bottom: SPACING.lg,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 4,
+  },
+  input: {
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: RADII.input,
+    borderWidth: 1,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    marginBottom: SPACING.sm,
+  },
 });
