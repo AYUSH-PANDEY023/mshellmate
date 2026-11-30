@@ -20,7 +20,7 @@ export function parseMeminfo(text: string): MemInfo {
   const m: Record<string, number> = {};
   for (const line of text.split("\n")) {
     const mt = line.match(/^(\w+)(?:\(\w+\))?:\s+(\d+)/);
-    if (mt) m[mt[1]] = Number(mt[2]);
+    if (mt && mt[1]) m[mt[1]] = Number(mt[2]);
   }
   const kb = (k: string) => m[k] ?? 0;
   const totalKb = kb("MemTotal");
@@ -69,12 +69,12 @@ export function parseDf(text: string): DiskInfo[] {
   for (const line of text.split("\n")) {
     const f = line.trim().split(/\s+/);
     if (f.length < 6) continue;
-    const size = parseInt(f[1], 10);
-    const used = parseInt(f[2], 10);
-    const pct = parseInt(f[4], 10);
+    const size = parseInt(f[1] ?? "", 10);
+    const used = parseInt(f[2] ?? "", 10);
+    const pct = parseInt(f[4] ?? "", 10);
     if (Number.isNaN(size) || Number.isNaN(used)) continue;
     out.push({
-      fs: f[0],
+      fs: f[0] ?? "",
       mount: f.slice(5).join(" "),
       sizeMb: size,
       usedMb: used,
@@ -117,7 +117,7 @@ export function parsePs(text: string): ProcInfo[] {
     const cmd = m[6] || "?";
     out.push({
       pid: Number(m[1]),
-      user: m[2],
+      user: m[2] ?? "",
       rssMb: Number(m[3]) / 1024,
       cpu: Number(m[4]),
       etimes: Number(m[5]),
