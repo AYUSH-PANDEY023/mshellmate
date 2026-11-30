@@ -16,6 +16,7 @@ export default function TabLayout() {
       <Tabs.Screen name="terminal" options={{ title: "Terminal" }} />
       <Tabs.Screen name="sftp" options={{ title: "SFTP" }} />
       <Tabs.Screen name="editor" options={{ title: "Editor" }} />
+      <Tabs.Screen name="ai" options={{ title: "AI & Ops" }} />
     </Tabs>
   );
 }
