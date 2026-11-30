@@ -14,6 +14,7 @@ export default function TabLayout() {
     >
       <Tabs.Screen name="index" options={{ title: "Hosts" }} />
       <Tabs.Screen name="terminal" options={{ title: "Terminal" }} />
+      <Tabs.Screen name="sftp" options={{ title: "SFTP" }} />
     </Tabs>
   );
 }
