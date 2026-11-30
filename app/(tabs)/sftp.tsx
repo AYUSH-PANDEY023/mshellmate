@@ -11,9 +11,13 @@ import {
 import { sshEmitter } from "@/services/sshService";
 import { useAppStore } from "@/store/useAppStore";
 import { useSftpStore } from "@/store/useSftpStore";
+import { useEditorStore } from "@/store/useEditorStore";
+import { useRouter } from "expo-router";
 import type { LocalEntry, RemoteEntry } from "@/types/sftp";
 
 export default function SftpScreen() {
+  const router = useRouter();
+  const setOpenFile = useEditorStore((s) => s.setOpenFile);
   const { activeSessionId, sessions } = useAppStore();
   const { cwd, entries, viewMode, showHidden, sortBy, dualPane, transfers, setListing, setViewMode, toggleHidden, cycleSort, toggleDualPane, addTransfer, updateTransfer } = useSftpStore();
   const [filter, setFilter] = useState("");
