@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, FlatList, Image, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { deleteHost, listHosts, upsertHost } from "@/services/database";
@@ -10,7 +10,10 @@ import { Button, Card, CenteredContainer, Chip, EmptyState, ResponsiveRow, Sheet
 import { useResponsive } from "@/responsive";
 import { RADII, SPACING, TOUCH_TARGET_MIN, TYPOGRAPHY, useTheme } from "@/theme";
 import { pickSshPrivateKeyFile } from "@/utils/keyFilePicker";
+import { BRANDING } from "@/constants/branding";
 import type { AuthMethod, HostConfig } from "@/types/ssh";
+
+const ANIME_BANNER_IMG = "https://s4.anilist.co/file/anilistcdn/character/large/b124381-2gAVq76HPfL2.png";
 
 export default function HostsScreen() {
   const router = useRouter();
@@ -61,7 +64,7 @@ export default function HostsScreen() {
       setAuthTab("key");
       setPrivateKey(picked.content);
       setKeyFileName(picked.name);
-      Alert.alert("SSH Key Loaded", `${picked.name} loaded safely into form.`);
+      Alert.alert("SSH Key Loaded", `${picked.name} loaded safely.`);
     } catch (e: any) {
       Alert.alert("Key Upload Failed", e?.message || "Could not read key file.");
     }
@@ -127,10 +130,41 @@ export default function HostsScreen() {
   return (
     <View style={[styles.root, { backgroundColor: colors.bgCanvas }]}>
       <CenteredContainer style={{ flex: 1 }}>
-        <View style={[styles.searchBox, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle }]}>
+        {/* Monochrome Anime Header Banner + Hard-Coded Creator Credits */}
+        <Card style={styles.bannerCard}>
+          <View style={styles.bannerRow}>
+            <View style={{ flex: 1, paddingRight: SPACING.sm }}>
+              <View style={styles.brandTitleRow}>
+                <Text style={[TYPOGRAPHY.titleLg, { color: colors.textPrimary }]}>{BRANDING.APP_NAME}</Text>
+                <View style={[styles.jpPill, { borderColor: colors.borderSubtle, backgroundColor: colors.bgElevated }]}>
+                  <Text style={{ color: colors.textSecondary, fontSize: 10, fontFamily: "monospace" }}>
+                    {BRANDING.KATAKANA_TAG}
+                  </Text>
+                </View>
+              </View>
+              <Text style={[TYPOGRAPHY.mono, { color: colors.textSecondary, fontSize: 11, marginTop: 2 }]}>
+                {BRANDING.TAGLINE}
+              </Text>
+              <Pressable
+                onPress={() => void Linking.openURL(BRANDING.GITHUB_URL)}
+                style={[styles.creditPill, { borderColor: colors.borderSubtle, backgroundColor: colors.bgElevated }]}
+              >
+                <Ionicons name="logo-github" size={14} color={colors.accentPrimary} />
+                <Text style={{ color: colors.textPrimary, fontSize: 11, fontWeight: "600" }}>
+                  Created by {BRANDING.CREATOR_NAME} • Follow {BRANDING.GITHUB_HANDLE}
+                </Text>
+              </Pressable>
+            
+
+</View>
+            <Image source={{ uri: ANIME_BANNER_IMG }} style={[styles.animeThumb, { borderColor: colors.borderSubtle }]} />
+          </View>
+        </Card>
+
+        <View style={[styles.searchBox, { backgroundColor: colors.bgSurface, borderColor: colors.borderSubtle }]}>
           <Ionicons name="search-outline" size={18} color={colors.textSecondary} />
           <TextInput
-            placeholder="Search hosts, IPs, usernames..."
+            placeholder="Search servers or tags..."
             placeholderTextColor={colors.textSecondary}
             value={search}
             onChangeText={setSearch}
@@ -153,13 +187,13 @@ export default function HostsScreen() {
           columnWrapperStyle={cols > 1 ? { gap: SPACING.md } : undefined}
           ListEmptyComponent={
             <EmptyState
-              title="No Servers Yet"
-              description="Add your first SSH host with password, generated key, or uploaded .pem file."
-              actionLabel="Add Host"
+              title="No Servers Configured"
+              description="Tap + to add an SSH server with password, ED25519 key, or uploaded .pem file."
+              actionLabel="Add Server"
               onAction={() => setSheetOpen(true)}
             />
           }
-          renderItem={({ item }) => (
+          renderItem={({ item, index }) => (
             <Pressable
               style={{ flex: 1 }}
               onPress={() => void handleConnect(item)}
@@ -170,20 +204,25 @@ export default function HostsScreen() {
                 ])
               }
             >
-              <Card stripeColor={item.color || colors.accentPrimary}>
+              <Card>
                 <View style={styles.cardRow}>
                   <View style={{ flex: 1 }}>
                     <View style={styles.statusRow}>
-                      <View style={[styles.dot, { backgroundColor: colors.statusOk }]} />
                       <Text style={[TYPOGRAPHY.titleMd, { color: colors.textPrimary, flexShrink: 1 }]}>
                         {item.label}
                       </Text>
+                      <View style={styles.nodeMeta}>
+                        <View style={[styles.dot, { backgroundColor: colors.statusOk }]} />
+                        <Text style={[TYPOGRAPHY.mono, { color: colors.textSecondary, fontSize: 11 }]}>
+                          NODE-{String(index + 1).padStart(2, "0")}
+                        </Text>
+                      </View>
                     </View>
                     <Text style={[TYPOGRAPHY.mono, { color: colors.textSecondary, marginTop: SPACING.xs }]}>
-                      {item.username}@{item.host}:{item.port}
+                      {item.username}@{item.host} • port {item.port}
                     </Text>
                   </View>
-                  <Ionicons name="chevron-forward-outline" size={20} color={colors.accentPrimary} />
+                  <Ionicons name="chevron-forward-outline" size={18} color={colors.textSecondary} />
                 </View>
               </Card>
             </Pressable>
@@ -195,12 +234,12 @@ export default function HostsScreen() {
         onPress={() => setSheetOpen(true)}
         accessibilityRole="button"
         accessibilityLabel="Add Host"
-        style={[styles.fab, { backgroundColor: colors.accentPrimary }]}
+        style={[styles.fab, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle }]}
       >
-        <Ionicons name="add-outline" size={26} color={colors.onAccent} />
+        <Ionicons name="add-outline" size={26} color={colors.textPrimary} />
       </Pressable>
 
-      <Sheet visible={sheetOpen} title="Add SSH Host" onClose={() => setSheetOpen(false)}>
+      <Sheet visible={sheetOpen} title="Add SSH Server" onClose={() => setSheetOpen(false)}>
         <TextInput placeholder="Label (e.g. AWS Mumbai Prod)" placeholderTextColor={colors.textSecondary} style={[styles.input, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={label} onChangeText={setLabel} />
         <TextInput placeholder="Host / IP Address" placeholderTextColor={colors.textSecondary} style={[styles.input, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={host} onChangeText={setHost} autoCapitalize="none" />
         <ResponsiveRow gap={SPACING.sm}>
@@ -224,7 +263,7 @@ export default function HostsScreen() {
                 variant="secondary"
                 onPress={async () => {
                   try {
-                    const kp = await generateKeyPair("ED25519", "shellmate@android");
+                    const kp = await generateKeyPair("ED25519", "mshellmate@android");
                     setPrivateKey(kp.privateKey);
                     setKeyFileName("generated_ed25519");
                     Alert.alert("Key Generated", kp.publicKey);
@@ -243,7 +282,7 @@ export default function HostsScreen() {
 
         <ResponsiveRow gap={SPACING.sm}>
           <Button label="Cancel" variant="secondary" onPress={() => setSheetOpen(false)} style={{ flex: 1 }} />
-          <Button label="Save Host" variant="primary" onPress={() => void handleSave()} style={{ flex: 1 }} />
+          <Button label="Save Server" variant="primary" onPress={() => void handleSave()} style={{ flex: 1 }} />
         </ResponsiveRow>
       </Sheet>
     </View>
@@ -252,6 +291,22 @@ export default function HostsScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, padding: SPACING.lg },
+  bannerCard: { marginBottom: SPACING.md, padding: SPACING.md },
+  bannerRow: { flexDirection: "row", alignItems: "center" },
+  brandTitleRow: { flexDirection: "row", alignItems: "center", gap: SPACING.sm, flexWrap: "wrap" },
+  jpPill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
+  creditPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    alignSelf: "flex-start",
+    marginTop: SPACING.sm,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 5,
+    borderRadius: RADII.chip,
+    borderWidth: 1,
+  },
+  animeThumb: { width: 64, height: 64, borderRadius: 14, borderWidth: 1, opacity: 0.9 },
   searchBox: {
     flexDirection: "row",
     alignItems: "center",
@@ -263,15 +318,17 @@ const styles = StyleSheet.create({
   },
   chipRow: { maxHeight: 44, marginBottom: SPACING.md },
   cardRow: { flexDirection: "row", alignItems: "center", gap: SPACING.md },
-  statusRow: { flexDirection: "row", alignItems: "center", gap: SPACING.sm },
-  dot: { width: 8, height: 8, borderRadius: 4 },
+  statusRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: SPACING.sm },
+  nodeMeta: { flexDirection: "row", alignItems: "center", gap: 6 },
+  dot: { width: 7, height: 7, borderRadius: 4 },
   fab: {
     position: "absolute",
     right: SPACING.lg,
     bottom: SPACING.lg,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+    width: 54,
+    height: 54,
+    borderRadius: 16,
+    borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
     elevation: 4,

@@ -19,14 +19,14 @@ export interface ThemePalette {
 export const PALETTES: Record<ThemeMode, ThemePalette> = {
   dark: {
     mode: "dark",
-    bgCanvas: "#0B0F1A",
-    bgSurface: "#121826",
-    bgElevated: "#1A2234",
-    borderSubtle: "#232D42",
-    textPrimary: "#F8FAFC",
-    textSecondary: "#94A3B8",
-    accentPrimary: "#7C3AED",
-    accentMuted: "rgba(124, 58, 237, 0.16)",
+    bgCanvas: "#050507",
+    bgSurface: "#0B0B0F",
+    bgElevated: "#121218",
+    borderSubtle: "#1E1E24",
+    textPrimary: "#FFFFFF",
+    textSecondary: "#8A8F98",
+    accentPrimary: "#A855F7",
+    accentMuted: "rgba(168, 85, 247, 0.14)",
     statusOk: "#22C55E",
     statusWarn: "#F59E0B",
     statusDanger: "#EF4444",
@@ -35,17 +35,17 @@ export const PALETTES: Record<ThemeMode, ThemePalette> = {
   amoled: {
     mode: "amoled",
     bgCanvas: "#000000",
-    bgSurface: "#0A0D14",
-    bgElevated: "#121622",
-    borderSubtle: "#1C2230",
+    bgSurface: "#050507",
+    bgElevated: "#0D0D12",
+    borderSubtle: "#1A1A20",
     textPrimary: "#FFFFFF",
     textSecondary: "#9CA3AF",
-    accentPrimary: "#8B5CF6",
-    accentMuted: "rgba(139, 92, 246, 0.20)",
+    accentPrimary: "#C084FC",
+    accentMuted: "rgba(192, 132, 252, 0.16)",
     statusOk: "#22C55E",
     statusWarn: "#F59E0B",
     statusDanger: "#EF4444",
-    onAccent: "#FFFFFF",
+    onAccent: "#000000",
   },
   light: {
     mode: "light",
@@ -64,23 +64,8 @@ export const PALETTES: Record<ThemeMode, ThemePalette> = {
   },
 };
 
-export const SPACING = {
-  xs: 4,
-  sm: 8,
-  md: 12,
-  lg: 16,
-  xl: 24,
-  xxl: 32,
-} as const;
-
-export const RADII = {
-  button: 12,
-  input: 12,
-  card: 16,
-  sheet: 24,
-  chip: 999,
-} as const;
-
+export const SPACING = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const;
+export const RADII = { button: 12, input: 12, card: 16, sheet: 24, chip: 999 } as const;
 export const TYPOGRAPHY = {
   titleLg: { fontSize: 24, lineHeight: 32, fontWeight: "700" as const },
   titleMd: { fontSize: 18, lineHeight: 24, fontWeight: "700" as const },
@@ -88,5 +73,4 @@ export const TYPOGRAPHY = {
   body: { fontSize: 14, lineHeight: 21, fontWeight: "400" as const },
   mono: { fontSize: 13, lineHeight: 19, fontFamily: "monospace" as const },
 } as const;
-
 export const TOUCH_TARGET_MIN = 48;

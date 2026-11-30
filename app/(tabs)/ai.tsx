@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Alert, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Alert, Linking, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { askGemini, computeLineDiff, detectDestructiveCommand, type DiffLine, type GeminiModel, type TokenUsage } from "@/services/geminiService";
 import { saveRemoteFileWithSafety } from "@/services/editorService";
 import { SecureStorage } from "@/services/secureStorage";
@@ -8,6 +8,7 @@ import { fetchPm2List, fetchServerMetrics, fetchTopProcesses, parseSshConfigText
 import { upsertHost, listHosts } from "@/services/database";
 import { useAppStore } from "@/store/useAppStore";
 import { useEditorStore } from "@/store/useEditorStore";
+import { BRANDING } from "@/constants/branding";
 
 export default function AiAndOpsScreen() {
   const { activeSessionId, sessions, setHosts, setFlagSecure, flagSecure } = useAppStore();
@@ -223,6 +224,13 @@ export default function AiAndOpsScreen() {
           }}>
             <Text style={styles.txt}>📥 Import Hosts</Text>
           </TouchableOpacity>
+          <View style={[styles.card, { marginTop: 12, borderWidth: 1, borderColor: "#1E1E24" }]}>
+            <Text style={styles.txt}>{BRANDING.APP_NAME} • Created by {BRANDING.CREATOR_NAME}</Text>
+            <Text style={{ color: "#8A8F98", fontSize: 11 }}>Support the project by following on GitHub ({BRANDING.GITHUB_HANDLE})</Text>
+            <TouchableOpacity style={[styles.goBtn, { marginTop: 8, marginBottom: 0 }]} onPress={() => void Linking.openURL(BRANDING.GITHUB_URL)}>
+              <Text style={styles.txt}>Follow {BRANDING.GITHUB_HANDLE} on GitHub</Text>
+            </TouchableOpacity>
+          </View>
         </ScrollView>
       ) : null}
     </View>
