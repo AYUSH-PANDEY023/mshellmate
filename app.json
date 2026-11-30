@@ -23,6 +23,14 @@
       "expo-router",
       "expo-secure-store",
       "expo-sqlite",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "kotlinVersion": "1.9.25"
+          }
+        }
+      ],
       "./plugins/withShellMateSsh"
     ]
   }
