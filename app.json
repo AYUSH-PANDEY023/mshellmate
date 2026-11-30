@@ -6,6 +6,9 @@
     "scheme": "shellmate",
     "orientation": "default",
     "userInterfaceStyle": "dark",
+    "experiments": {
+      "tsconfigPaths": true
+    },
     "android": {
       "package": "com.ayushpandey.shellmate",
       "permissions": [
