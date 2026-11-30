@@ -8,7 +8,6 @@
     "userInterfaceStyle": "dark",
     "android": {
       "package": "com.ayushpandey.shellmate",
-      "adaptiveIcon": { "backgroundColor": "#05070E" },
       "permissions": [
         "android.permission.INTERNET",
         "android.permission.FOREGROUND_SERVICE",
