@@ -19,6 +19,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('package.json', 'plugins/**') }}
       - name: Install & Fix Expo Dependencies
         run: npm install && npx expo install --fix
       - name: TypeScript Check
@@ -38,4 +44,4 @@ jobs:
           tag_name: v1.0.${{ github.run_number }}
           name: ShellMate v1.0.${{ github.run_number }}
           files: ShellMate.apk
-          body: "ShellMate Standalone Android APK (SSH + xterm.js + SFTP + CodeMirror + Gemini AI)"
+          body: "ShellMate Standalone Android APK (SSH + xterm.js + SFTP Save-to-Phone + CodeMirror + Gemini AI)"

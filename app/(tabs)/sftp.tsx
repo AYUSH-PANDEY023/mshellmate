@@ -3,6 +3,7 @@ import { Alert, FlatList, Modal, ScrollView, StyleSheet, Text, TextInput, Toucha
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
 import * as Sharing from "expo-sharing";
+import { useRouter } from "expo-router";
 import {
   chmodRemote, chownRemote, copyRemote, createRemoteDir, createRemoteFile,
   deleteRemoteEntry, downloadFile, listRemoteDir, readRemoteText, renameRemoteEntry,
@@ -12,7 +13,6 @@ import { sshEmitter } from "@/services/sshService";
 import { useAppStore } from "@/store/useAppStore";
 import { useSftpStore } from "@/store/useSftpStore";
 import { useEditorStore } from "@/store/useEditorStore";
-import { useRouter } from "expo-router";
 import type { LocalEntry, RemoteEntry } from "@/types/sftp";
 
 export default function SftpScreen() {
@@ -74,6 +74,26 @@ export default function SftpScreen() {
       });
   }, [entries, showHidden, filter, sortBy]);
 
+  const runSaveToPhone = async (item: RemoteEntry) => {
+    if (!activeSession) return;
+    const perm = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
+    if (!perm.granted) return;
+    const transferId = `tx_${Date.now()}`;
+    const tempPath = `${FileSystem.cacheDirectory}${item.name}`;
+    addTransfer({ id: transferId, sessionId: activeSession.sessionId, direction: "download", localPath: tempPath, remotePath: item.path, fileName: item.name, percent: 0, status: "running" });
+    try {
+      await downloadFile(activeSession.sessionId, transferId, item.path, tempPath, false);
+      const b64 = await FileSystem.readAsStringAsync(tempPath, { encoding: FileSystem.EncodingType.Base64 });
+      const destUri = await FileSystem.StorageAccessFramework.createFileAsync(perm.directoryUri, item.name, "application/octet-stream");
+      await FileSystem.writeAsStringAsync(destUri, b64, { encoding: FileSystem.EncodingType.Base64 });
+      updateTransfer(transferId, { percent: 100, status: "done" });
+      Alert.alert("Saved to Phone", `${item.name} saved to selected folder!`);
+    } catch (e: any) {
+      updateTransfer(transferId, { status: "error", error: e?.message });
+      Alert.alert("Save Failed", e?.message || "Error");
+    }
+  };
+
   const runDownload = async (item: RemoteEntry, shareAfter = false) => {
     if (!activeSession) return;
     const transferId = `tx_${Date.now()}`;
@@ -110,12 +130,23 @@ export default function SftpScreen() {
 
   const openActions = (item: RemoteEntry) => {
     Alert.alert(item.name, `${item.permissions} (${item.permissionsOctal}) • ${item.size} B`, [
-      ...(!item.isDir ? [{ text: "Preview Text", onPress: async () => {
-        try {
-          const r = await readRemoteText(activeSession!.sessionId, item.path);
-          setPreviewText({ title: item.name, body: r.content });
-        } catch (e: any) { Alert.alert("Preview", e?.message || "Cannot preview"); }
-      } }, { text: "💾 Save to Phone Folder", onPress: () => void runSaveToPhone(item) }, { text: "Download (App)", onPress: () => void runDownload(item, false) }, { text: "Share", onPress: () => void runDownload(item, true) }] : []),
+      ...(!item.isDir ? [
+        { text: "✏️ Open in Editor", onPress: async () => {
+          try {
+            const r = await readRemoteText(activeSession!.sessionId, item.path, 2 * 1024 * 1024);
+            setOpenFile({ sessionId: activeSession!.sessionId, remotePath: item.path, content: r.content, openedMtime: r.mtime, dirty: false, selectedText: "" });
+            router.push("/(tabs)/editor");
+          } catch (e: any) { Alert.alert("Editor", e?.message || "Cannot open file"); }
+        } },
+        { text: "💾 Save to Phone Folder", onPress: () => void runSaveToPhone(item) },
+        { text: "Preview Text", onPress: async () => {
+          try {
+            const r = await readRemoteText(activeSession!.sessionId, item.path);
+            setPreviewText({ title: item.name, body: r.content });
+          } catch (e: any) { Alert.alert("Preview", e?.message || "Cannot preview"); }
+        } },
+        { text: "Share", onPress: () => void runDownload(item, true) },
+      ] : []),
       { text: "Rename", onPress: () => { setPromptVal(item.name); setPromptState({ title: "Rename to", initial: item.name, onConfirm: async (v) => { const parent = cwd.endsWith("/") ? cwd : `${cwd}/`; await renameRemoteEntry(activeSession!.sessionId, item.path, `${parent}${v}`); await loadRemote(cwd); } }); } },
       { text: "Copy", onPress: () => { setPromptVal(`${item.path}.copy`); setPromptState({ title: "Copy destination path", initial: `${item.path}.copy`, onConfirm: async (v) => { await copyRemote(activeSession!.sessionId, item.path, v); await loadRemote(cwd); } }); } },
       { text: "Chmod (e.g. 755)", onPress: () => { setPromptVal(item.permissionsOctal); setPromptState({ title: "Octal Mode", initial: item.permissionsOctal, onConfirm: async (v) => { await chmodRemote(activeSession!.sessionId, item.path, v); await loadRemote(cwd); } }); } },
