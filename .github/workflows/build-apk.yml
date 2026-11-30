@@ -19,8 +19,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install dependencies
-        run: npm install --legacy-peer-deps
+      - name: Install & Fix Expo Dependencies
+        run: npm install --legacy-peer-deps && npx expo install --fix
+      - name: TypeScript Check
+        run: npx tsc --noEmit
       - name: Expo Prebuild Android
         run: npx expo prebuild --platform android --non-interactive
       - name: Build Standalone Release APK
