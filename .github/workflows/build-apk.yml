@@ -26,7 +26,7 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('package.json', 'plugins/**') }}
       - name: Install & Fix Expo Dependencies
-        run: npm install && npx expo install --fix
+        run: npm ci
       - name: TypeScript Check
         run: npx tsc --noEmit
       - name: Verify Metro JS Bundle
