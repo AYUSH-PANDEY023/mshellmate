@@ -1,9 +1,10 @@
 {
   "expo": {
     "name": "MshellMate",
-    "slug": "shellmate",
+    "slug": "mshellmate",
     "version": "1.0.0",
-    "scheme": "shellmate",
+    "scheme": "mshellmate",
+    "icon": "./assets/icon.png",
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "newArchEnabled": false,
@@ -12,6 +13,10 @@
     },
     "android": {
       "package": "com.ayushpandey.shellmate",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#050507"
+      },
       "permissions": [
         "android.permission.INTERNET",
         "android.permission.FOREGROUND_SERVICE",
@@ -23,14 +28,6 @@
       "expo-router",
       "expo-secure-store",
       "expo-sqlite",
-      [
-        "expo-build-properties",
-        {
-          "android": {
-            "kotlinVersion": "1.9.25"
-          }
-        }
-      ],
       "./plugins/withShellMateSsh"
     ]
   }
