@@ -1,0 +1,19 @@
+import React from "react";
+import { Tabs } from "expo-router";
+
+export default function TabLayout() {
+  return (
+    <Tabs
+      screenOptions={{
+        headerStyle: { backgroundColor: "#0B1020" },
+        headerTintColor: "#F8FAFC",
+        tabBarStyle: { backgroundColor: "#0B1020", borderTopColor: "#1E293B" },
+        tabBarActiveTintColor: "#A855F7",
+        tabBarInactiveTintColor: "#64748B",
+      }}
+    >
+      <Tabs.Screen name="index" options={{ title: "Hosts" }} />
+      <Tabs.Screen name="terminal" options={{ title: "Terminal" }} />
+    </Tabs>
+  );
+}

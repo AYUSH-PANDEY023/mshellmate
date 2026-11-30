@@ -1,0 +1,52 @@
+import { create } from "zustand";
+import type { HostConfig, SnippetItem, TerminalSession, TerminalThemeName } from "@/types/ssh";
+
+interface AppState {
+  hosts: HostConfig[];
+  sessions: TerminalSession[];
+  activeSessionId: string | null;
+  snippets: SnippetItem[];
+  theme: TerminalThemeName;
+  fontSize: number;
+  language: "en" | "hi";
+  flagSecure: boolean;
+  setHosts: (hosts: HostConfig[]) => void;
+  addSession: (s: TerminalSession) => void;
+  updateSession: (sessionId: string, patch: Partial<TerminalSession>) => void;
+  removeSession: (sessionId: string) => void;
+  setActiveSession: (sessionId: string | null) => void;
+  setSnippets: (s: SnippetItem[]) => void;
+  setFontSize: (size: number) => void;
+  setTheme: (t: TerminalThemeName) => void;
+  setLanguage: (lang: "en" | "hi") => void;
+  setFlagSecure: (v: boolean) => void;
+}
+
+export const useAppStore = create<AppState>((set) => ({
+  hosts: [],
+  sessions: [],
+  activeSessionId: null,
+  snippets: [],
+  theme: "amoled",
+  fontSize: 13,
+  language: "en",
+  flagSecure: false,
+  setHosts: (hosts) => set({ hosts }),
+  addSession: (s) => set((st) => ({ sessions: [...st.sessions, s], activeSessionId: s.sessionId })),
+  updateSession: (sessionId, patch) =>
+    set((st) => ({
+      sessions: st.sessions.map((x) => (x.sessionId === sessionId ? { ...x, ...patch } : x)),
+    })),
+  removeSession: (sessionId) =>
+    set((st) => {
+      const next = st.sessions.filter((x) => x.sessionId !== sessionId);
+      const active = st.activeSessionId === sessionId ? next[0]?.sessionId ?? null : st.activeSessionId;
+      return { sessions: next, activeSessionId: active };
+    }),
+  setActiveSession: (activeSessionId) => set({ activeSessionId }),
+  setSnippets: (snippets) => set({ snippets }),
+  setFontSize: (fontSize) => set({ fontSize: Math.max(9, Math.min(24, fontSize)) }),
+  setTheme: (theme) => set({ theme }),
+  setLanguage: (language) => set({ language }),
+  setFlagSecure: (flagSecure) => set({ flagSecure }),
+}));

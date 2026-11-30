@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "ShellMate",
+    "slug": "shellmate",
+    "version": "1.0.0",
+    "scheme": "shellmate",
+    "orientation": "default",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.ayushpandey.shellmate",
+      "adaptiveIcon": { "backgroundColor": "#05070E" },
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.POST_NOTIFICATIONS"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-sqlite",
+      "./plugins/withShellMateSsh"
+    ]
+  }
+}
