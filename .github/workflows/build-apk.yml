@@ -20,9 +20,11 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install & Fix Expo Dependencies
-        run: npm install --legacy-peer-deps && npx expo install --fix
+        run: npm install && npx expo install --fix
       - name: TypeScript Check
         run: npx tsc --noEmit
+      - name: Verify Metro JS Bundle
+        run: npx expo export --platform android --output-dir /tmp/expo-check
       - name: Expo Prebuild Android
         run: npx expo prebuild --platform android --non-interactive
       - name: Build Standalone Release APK
