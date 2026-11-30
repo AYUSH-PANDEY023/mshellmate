@@ -20,6 +20,7 @@ export default function TabLayout() {
         },
         tabBarActiveTintColor: colors.accentPrimary,
         tabBarInactiveTintColor: colors.textSecondary,
+        tabBarLabelStyle: { fontSize: 11, fontWeight: "600" },
       }}
     >
       <Tabs.Screen
@@ -44,17 +45,24 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="editor"
+        name="monitor"
         options={{
-          title: "Editor",
-          tabBarIcon: ({ color, size }) => <Ionicons name="code-slash-outline" size={size} color={color} />,
+          title: "Monitor",
+          tabBarIcon: ({ color, size }) => <Ionicons name="pulse-outline" size={size} color={color} />,
         }}
       />
       <Tabs.Screen
         name="ai"
         options={{
-          title: "Monitor & AI",
-          tabBarIcon: ({ color, size }) => <Ionicons name="pulse-outline" size={size} color={color} />,
+          title: "AI",
+          tabBarIcon: ({ color, size }) => <Ionicons name="sparkles-outline" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="editor"
+        options={{
+          title: "Editor",
+          href: null,
         }}
       />
     </Tabs>

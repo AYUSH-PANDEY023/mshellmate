@@ -34,7 +34,7 @@ export default function RootLayout() {
     try {
       const hasHw = await LocalAuthentication.hasHardwareAsync();
       if (!hasHw) { setUnlocked(true); return; }
-      const res = await LocalAuthentication.authenticateAsync({ promptMessage: "Unlock ShellMate" });
+      const res = await LocalAuthentication.authenticateAsync({ promptMessage: "Unlock MshellMate" });
       if (res.success) setUnlocked(true);
     } catch {
       setUnlocked(true);
@@ -52,7 +52,7 @@ export default function RootLayout() {
     return (
       <View style={styles.lockScreen}>
         <StatusBar style="light" />
-        <Text style={styles.title}>🔐 ShellMate Locked</Text>
+        <Text style={styles.title}>🔐 MshellMate Locked</Text>
         <TouchableOpacity style={styles.btn} onPress={() => void authenticate()}>
           <Text style={styles.btnText}>Unlock with Biometrics / PIN</Text>
         </TouchableOpacity>

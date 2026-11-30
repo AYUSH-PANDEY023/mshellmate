@@ -116,7 +116,7 @@ export default function AiAndOpsScreen() {
       <View style={styles.topTabs}>
         {(["ai", "ops", "settings"] as const).map((t) => (
           <TouchableOpacity key={t} style={[styles.topTab, tab === t && styles.topTabAct]} onPress={() => setTab(t)}>
-            <Text style={styles.txt}>{t === "ai" ? "✨ Gemini AI" : t === "ops" ? "📊 Server Ops" : "⚙️ Settings"}</Text>
+            <Text style={styles.txt}>{t === "ai" ? "Gemini AI" : t === "ops" ? "Server Ops" : "Settings"}</Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -127,11 +127,11 @@ export default function AiAndOpsScreen() {
             <TouchableOpacity style={styles.pill} onPress={() => setModel(model === "gemini-2.5-flash" ? "gemini-2.5-pro" : "gemini-2.5-flash")}>
               <Text style={styles.txt}>Model: {model}</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.pill, shellMode && { backgroundColor: "#7C3AED" }]} onPress={() => setShellMode(!shellMode)}>
+            <TouchableOpacity style={[styles.pill, shellMode && { backgroundColor: "#A855F7" }]} onPress={() => setShellMode(!shellMode)}>
               <Text style={styles.txt}>{shellMode ? "Shell Mode ON" : "Code Mode"}</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.pill} onPress={() => setRedact(!redact)}>
-              <Text style={styles.txt}>{redact ? "🔒 Redact ON" : "⚠️ Redact OFF"}</Text>
+              <Text style={styles.txt}>{redact ? "Redact ON" : "Redact OFF"}</Text>
             </TouchableOpacity>
           </View>
 
@@ -150,7 +150,7 @@ export default function AiAndOpsScreen() {
             multiline
           />
           <TouchableOpacity style={styles.goBtn} onPress={() => void runAi()} disabled={loading}>
-            <Text style={styles.txt}>{loading ? "Thinking..." : "Ask Gemini ✨"}</Text>
+            <Text style={styles.txt}>{loading ? "Thinking..." : "Ask Gemini"}</Text>
           </TouchableOpacity>
 
           {usage ? <Text style={styles.usage}>Tokens: {usage.totalTokens} (In {usage.promptTokens} / Out {usage.outputTokens})</Text> : null}
@@ -206,11 +206,11 @@ export default function AiAndOpsScreen() {
           <Text style={styles.lbl}>Gemini API Key (Stored in Android Keystore)</Text>
           <TextInput value={apiKeyIn} onChangeText={setApiKeyIn} placeholder="AIza..." placeholderTextColor="#64748B" secureTextEntry style={styles.input} />
           <TouchableOpacity style={styles.goBtn} onPress={async () => { await SecureStorage.setSecret(SecureStorage.geminiApiKey(), apiKeyIn.trim()); Alert.alert("Saved", "Gemini API key stored securely."); }}>
-            <Text style={styles.txt}>💾 Save Gemini Key</Text>
+            <Text style={styles.txt}>Save Gemini Key</Text>
           </TouchableOpacity>
 
           <View style={[styles.row, { justifyContent: "space-between", marginVertical: 10 }]}>
-            <Text style={styles.txt}>🛡️ Screen Security (FLAG_SECURE)</Text>
+            <Text style={styles.txt}>Screen Security (FLAG_SECURE)</Text>
             <Switch value={flagSecure} onValueChange={setFlagSecure} />
           </View>
 
@@ -222,7 +222,7 @@ export default function AiAndOpsScreen() {
             setHosts(await listHosts());
             Alert.alert("Imported", `Imported ${parsed.length} host(s)`);
           }}>
-            <Text style={styles.txt}>📥 Import Hosts</Text>
+            <Text style={styles.txt}>Import Hosts</Text>
           </TouchableOpacity>
           <View style={[styles.card, { marginTop: 12, borderWidth: 1, borderColor: "#1E1E24" }]}>
             <Text style={styles.txt}>{BRANDING.APP_NAME} • Created by {BRANDING.CREATOR_NAME}</Text>
@@ -238,24 +238,24 @@ export default function AiAndOpsScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#05070E", padding: 12 },
+  root: { flex: 1, backgroundColor: "#050507", padding: 12 },
   topTabs: { flexDirection: "row", gap: 6, marginBottom: 10 },
-  topTab: { flex: 1, backgroundColor: "#0F172A", paddingVertical: 8, borderRadius: 8, alignItems: "center" },
-  topTabAct: { backgroundColor: "#6D28D9" },
+  topTab: { flex: 1, backgroundColor: "#0B0B0F", paddingVertical: 8, borderRadius: 8, alignItems: "center" },
+  topTabAct: { backgroundColor: "#A855F7" },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8, alignItems: "center" },
-  pill: { backgroundColor: "#1E293B", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
-  chip: { backgroundColor: "#0F172A", borderWidth: 1, borderColor: "#334155", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, marginRight: 6 },
-  input: { backgroundColor: "#0F172A", color: "#FFF", borderRadius: 10, padding: 10, marginBottom: 8, borderWidth: 1, borderColor: "#1E293B" },
-  goBtn: { backgroundColor: "#7C3AED", padding: 11, borderRadius: 10, alignItems: "center", marginBottom: 8 },
+  pill: { backgroundColor: "#121218", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  chip: { backgroundColor: "#0B0B0F", borderWidth: 1, borderColor: "#334155", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, marginRight: 6 },
+  input: { backgroundColor: "#0B0B0F", color: "#FFF", borderRadius: 10, padding: 10, marginBottom: 8, borderWidth: 1, borderColor: "#121218" },
+  goBtn: { backgroundColor: "#A855F7", padding: 11, borderRadius: 10, alignItems: "center", marginBottom: 8 },
   txt: { color: "#F8FAFC", fontSize: 12, fontWeight: "700" },
   usage: { color: "#A78BFA", fontSize: 11, marginBottom: 6 },
-  ansBox: { backgroundColor: "#0F172A", color: "#E2E8F0", padding: 12, borderRadius: 10, fontFamily: "monospace", fontSize: 12, marginBottom: 10 },
+  ansBox: { backgroundColor: "#0B0B0F", color: "#E2E8F0", padding: 12, borderRadius: 10, fontFamily: "monospace", fontSize: 12, marginBottom: 10 },
   diffBox: { backgroundColor: "#090D16", padding: 10, borderRadius: 10, borderWidth: 1, borderColor: "#334155", marginBottom: 16 },
   diffHdr: { color: "#F8FAFC", fontWeight: "700", marginBottom: 6 },
   diffLine: { fontFamily: "monospace", fontSize: 11, color: "#94A3B8" },
   diffAdd: { backgroundColor: "rgba(22,163,74,0.25)", color: "#86EFAC" },
   diffDel: { backgroundColor: "rgba(220,38,38,0.25)", color: "#FCA5A5" },
-  card: { backgroundColor: "#0F172A", padding: 12, borderRadius: 10, gap: 4, marginBottom: 10 },
+  card: { backgroundColor: "#0B0B0F", padding: 12, borderRadius: 10, gap: 4, marginBottom: 10 },
   lbl: { color: "#CBD5E1", fontSize: 12, fontWeight: "700", marginBottom: 6 },
   empty: { color: "#64748B", textAlign: "center", marginTop: 40 },
 });
