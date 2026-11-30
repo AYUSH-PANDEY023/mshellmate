@@ -1,3 +1,4 @@
+import "../src/crashCatcher";
 import React, { Component, useEffect, useState } from "react";
 import { Alert, NativeModules, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { Stack } from "expo-router";
