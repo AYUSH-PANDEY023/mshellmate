@@ -35,7 +35,7 @@ jobs:
         run: npx expo prebuild --platform android --non-interactive
       - name: Build Standalone Release APK
         working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleRelease
+        run: chmod +x gradlew && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
       - name: Prepare ShellMate.apk
         run: cp android/app/build/outputs/apk/release/app-release.apk ShellMate.apk
       - name: Publish GitHub Release
