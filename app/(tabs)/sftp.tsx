@@ -115,7 +115,7 @@ export default function SftpScreen() {
           const r = await readRemoteText(activeSession!.sessionId, item.path);
           setPreviewText({ title: item.name, body: r.content });
         } catch (e: any) { Alert.alert("Preview", e?.message || "Cannot preview"); }
-      } }, { text: "Download", onPress: () => void runDownload(item, false) }, { text: "Share", onPress: () => void runDownload(item, true) }] : []),
+      } }, { text: "💾 Save to Phone Folder", onPress: () => void runSaveToPhone(item) }, { text: "Download (App)", onPress: () => void runDownload(item, false) }, { text: "Share", onPress: () => void runDownload(item, true) }] : []),
       { text: "Rename", onPress: () => { setPromptVal(item.name); setPromptState({ title: "Rename to", initial: item.name, onConfirm: async (v) => { const parent = cwd.endsWith("/") ? cwd : `${cwd}/`; await renameRemoteEntry(activeSession!.sessionId, item.path, `${parent}${v}`); await loadRemote(cwd); } }); } },
       { text: "Copy", onPress: () => { setPromptVal(`${item.path}.copy`); setPromptState({ title: "Copy destination path", initial: `${item.path}.copy`, onConfirm: async (v) => { await copyRemote(activeSession!.sessionId, item.path, v); await loadRemote(cwd); } }); } },
       { text: "Chmod (e.g. 755)", onPress: () => { setPromptVal(item.permissionsOctal); setPromptState({ title: "Octal Mode", initial: item.permissionsOctal, onConfirm: async (v) => { await chmodRemote(activeSession!.sessionId, item.path, v); await loadRemote(cwd); } }); } },

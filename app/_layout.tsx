@@ -1,8 +1,29 @@
-import React, { useEffect, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import React, { Component, useEffect, useState } from "react";
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { Stack } from "expo-router";
 import * as LocalAuthentication from "expo-local-authentication";
 import { StatusBar } from "expo-status-bar";
+
+class AppErrorBoundary extends Component<{ children: React.ReactNode }, { err: string | null }> {
+  state = { err: null as string | null };
+  static getDerivedStateFromError(e: any) { return { err: String(e?.message || e) }; }
+  render() {
+    if (this.state.err) {
+      return (
+        <View style={styles.lockScreen}>
+          <Text style={styles.title}>⚠️ App Error</Text>
+          <ScrollView style={{ maxHeight: 260, marginBottom: 16 }}>
+            <Text style={{ color: "#FCA5A5", fontSize: 12 }}>{this.state.err}</Text>
+          </ScrollView>
+          <TouchableOpacity style={styles.btn} onPress={() => this.setState({ err: null })}>
+            <Text style={styles.btnText}>Reload Screen</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function RootLayout() {
   const [unlocked, setUnlocked] = useState(false);
@@ -33,10 +54,10 @@ export default function RootLayout() {
   }
 
   return (
-    <>
+    <AppErrorBoundary>
       <StatusBar style="light" />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#05070E" } }} />
-    </>
+    </AppErrorBoundary>
   );
 }
 

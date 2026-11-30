@@ -7,7 +7,8 @@ module.exports = function withShellMateSsh(config) {
     if (!cfg.modResults.contents.includes("com.github.mwiede:jsch")) {
       cfg.modResults.contents = cfg.modResults.contents.replace(
         /dependencies\s*\{/,
-        `dependencies {\n    implementation("com.github.mwiede:jsch:0.2.21")`
+        `dependencies {\n    implementation("com.github.mwiede:jsch:0.2.21")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")`
       );
     }
     return cfg;

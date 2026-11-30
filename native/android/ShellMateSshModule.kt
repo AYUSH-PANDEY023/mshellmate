@@ -82,7 +82,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                     putString("privateKey", privOut.toString("UTF-8"))
                     putString("publicKey", pubOut.toString("UTF-8").trim())
                 })
-            } catch (e: Exception) { promise.reject("KEYGEN_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("KEYGEN_ERR", e.message, e) }
         }
     }
 
@@ -170,7 +170,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                     putString("fingerprint", actualFp)
                     putString("keyType", hk?.type ?: "unknown")
                 })
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 jumpSessions.remove(sessionId)?.disconnect()
                 promise.reject("SSH_CONNECT_ERR", e.message, e)
             }
@@ -203,26 +203,26 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                                 })
                             }
                         }
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                     } finally {
                         emit("ShellMate:Close", Arguments.createMap().apply { putString("sessionId", sessionId) })
                     }
                 }
                 promise.resolve(true)
-            } catch (e: Exception) { promise.reject("SHELL_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SHELL_ERR", e.message, e) }
         }
     }
 
     @ReactMethod
     fun write(sessionId: String, data: String) {
         executor.execute {
-            try { shellWriters[sessionId]?.apply { write(data.toByteArray(Charsets.UTF_8)); flush() } } catch (_: Exception) {}
+            try { shellWriters[sessionId]?.apply { write(data.toByteArray(Charsets.UTF_8)); flush() } } catch (_: Throwable) {}
         }
     }
 
     @ReactMethod
     fun resize(sessionId: String, cols: Int, rows: Int) {
-        try { shells[sessionId]?.setPtySize(cols, rows, cols * 8, rows * 16) } catch (_: Exception) {}
+        try { shells[sessionId]?.setPtySize(cols, rows, cols * 8, rows * 16) } catch (_: Throwable) {}
     }
 
     @ReactMethod
@@ -244,7 +244,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                     putString("stderr", errStr)
                     putInt("exitCode", exitCode)
                 })
-            } catch (e: Exception) { promise.reject("EXEC_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("EXEC_ERR", e.message, e) }
         }
     }
 
@@ -280,7 +280,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                     putString("cwd", target)
                     putArray("entries", arr)
                 })
-            } catch (e: Exception) { promise.reject("SFTP_LIST_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_LIST_ERR", e.message, e) }
         }
     }
 
@@ -294,7 +294,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                     putDouble("mtime", attrs.mTime.toDouble() * 1000.0)
                     putString("permissionsOctal", Integer.toOctalString(attrs.permissions and 0xFFF))
                 })
-            } catch (e: Exception) { promise.reject("SFTP_STAT_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_STAT_ERR", e.message, e) }
         }
     }
 
@@ -302,7 +302,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpMkdir(sessionId: String, remotePath: String, promise: Promise) {
         executor.execute {
             try { getSftp(sessionId).mkdir(remotePath); promise.resolve(true) }
-            catch (e: Exception) { promise.reject("SFTP_MKDIR_ERR", e.message, e) }
+            catch (e: Throwable) { promise.reject("SFTP_MKDIR_ERR", e.message, e) }
         }
     }
 
@@ -310,7 +310,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpCreateFile(sessionId: String, remotePath: String, promise: Promise) {
         executor.execute {
             try { getSftp(sessionId).put(ByteArrayInputStream(ByteArray(0)), remotePath); promise.resolve(true) }
-            catch (e: Exception) { promise.reject("SFTP_CREATE_ERR", e.message, e) }
+            catch (e: Throwable) { promise.reject("SFTP_CREATE_ERR", e.message, e) }
         }
     }
 
@@ -318,7 +318,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpRename(sessionId: String, oldPath: String, newPath: String, promise: Promise) {
         executor.execute {
             try { getSftp(sessionId).rename(oldPath, newPath); promise.resolve(true) }
-            catch (e: Exception) { promise.reject("SFTP_RENAME_ERR", e.message, e) }
+            catch (e: Throwable) { promise.reject("SFTP_RENAME_ERR", e.message, e) }
         }
     }
 
@@ -338,7 +338,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpDelete(sessionId: String, remotePath: String, isDir: Boolean, promise: Promise) {
         executor.execute {
             try { deleteRecursive(getSftp(sessionId), remotePath, isDir); promise.resolve(true) }
-            catch (e: Exception) { promise.reject("SFTP_DEL_ERR", e.message, e) }
+            catch (e: Throwable) { promise.reject("SFTP_DEL_ERR", e.message, e) }
         }
     }
 
@@ -346,7 +346,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpChmod(sessionId: String, remotePath: String, octalMode: String, promise: Promise) {
         executor.execute {
             try { getSftp(sessionId).chmod(Integer.parseInt(octalMode, 8), remotePath); promise.resolve(true) }
-            catch (e: Exception) { promise.reject("SFTP_CHMOD_ERR", e.message, e) }
+            catch (e: Throwable) { promise.reject("SFTP_CHMOD_ERR", e.message, e) }
         }
     }
 
@@ -366,7 +366,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                     putString("content", out.toString("UTF-8"))
                     putDouble("mtime", attrs.mTime.toDouble() * 1000.0)
                 })
-            } catch (e: Exception) { promise.reject("SFTP_READ_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_READ_ERR", e.message, e) }
         }
     }
 
@@ -378,7 +378,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                 sftp.put(ByteArrayInputStream(content.toByteArray(Charsets.UTF_8)), remotePath, ChannelSftp.OVERWRITE)
                 val attrs = sftp.stat(remotePath)
                 promise.resolve(Arguments.createMap().apply { putDouble("mtime", attrs.mTime.toDouble() * 1000.0) })
-            } catch (e: Exception) { promise.reject("SFTP_WRITE_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_WRITE_ERR", e.message, e) }
         }
     }
 
@@ -408,7 +408,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                 val mode = if (resume) ChannelSftp.RESUME else ChannelSftp.OVERWRITE
                 getSftp(sessionId).put(cleanLocal, remotePath, progressMonitor(transferId), mode)
                 promise.resolve(true)
-            } catch (e: Exception) { promise.reject("SFTP_UPLOAD_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_UPLOAD_ERR", e.message, e) }
         }
     }
 
@@ -421,7 +421,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                 val mode = if (resume) ChannelSftp.RESUME else ChannelSftp.OVERWRITE
                 getSftp(sessionId).get(remotePath, cleanLocal, progressMonitor(transferId), mode)
                 promise.resolve(true)
-            } catch (e: Exception) { promise.reject("SFTP_DL_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_DL_ERR", e.message, e) }
         }
     }
 
@@ -435,7 +435,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                 sessions.remove(sessionId)?.disconnect()
                 jumpSessions.remove(sessionId)?.disconnect()
                 promise.resolve(true)
-            } catch (e: Exception) { promise.reject("DISCONNECT_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("DISCONNECT_ERR", e.message, e) }
         }
     }
 }
