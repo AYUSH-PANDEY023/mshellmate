@@ -63,7 +63,7 @@ export default function RootLayout() {
   return (
     <AppErrorBoundary>
       <StatusBar style="light" />
-      <ThemeProvider><ThemeProvider><Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#05070E" } }} /></ThemeProvider>
+      <ThemeProvider><Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#05070E" } }} /></ThemeProvider>
     </AppErrorBoundary>
   );
 }
