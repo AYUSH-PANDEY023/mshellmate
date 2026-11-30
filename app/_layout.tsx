@@ -1,5 +1,5 @@
 import React, { Component, useEffect, useState } from "react";
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { Alert, NativeModules, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { Stack } from "expo-router";
 import * as LocalAuthentication from "expo-local-authentication";
 import { StatusBar } from "expo-status-bar";
@@ -39,7 +39,12 @@ export default function RootLayout() {
     }
   };
 
-  useEffect(() => { void authenticate(); }, []);
+  useEffect(() => {
+    void authenticate();
+    NativeModules.ShellMateSsh?.getLastCrash?.().then((c: string | null) => {
+      if (c) Alert.alert("Last Crash Log", c.slice(0, 1200));
+    }).catch(() => {});
+  }, []);
 
   if (!unlocked) {
     return (
