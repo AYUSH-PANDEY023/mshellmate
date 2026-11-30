@@ -4,13 +4,20 @@ const path = require("path");
 
 module.exports = function withShellMateSsh(config) {
   config = withAppBuildGradle(config, (cfg) => {
-    if (!cfg.modResults.contents.includes("com.github.mwiede:jsch")) {
-      cfg.modResults.contents = cfg.modResults.contents.replace(
+    let c = cfg.modResults.contents;
+    if (!c.includes("com.github.mwiede:jsch")) {
+      c = c.replace(
         /dependencies\s*\{/,
-        `dependencies {\n    implementation("com.github.mwiede:jsch:0.2.21")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")`
+        `dependencies {\n    implementation("com.github.mwiede:jsch:0.2.21")\n    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")`
       );
     }
+    if (!c.includes("META-INF/versions")) {
+      c = c.replace(
+        /android\s*\{/,
+        `android {\n    packagingOptions {\n        resources {\n            excludes += ["META-INF/versions/**/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES"]\n        }\n    }`
+      );
+    }
+    cfg.modResults.contents = c;
     return cfg;
   });
 
