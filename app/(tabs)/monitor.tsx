@@ -1,23 +1,75 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  LayoutChangeEvent,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
 import { useFocusEffect } from "expo-router";
 import { useAppStore } from "@/store/useAppStore";
 import { fetchPm2, fetchSnapshot, killProcess, pm2Action, pm2Logs, type Snapshot } from "@/services/monitorService";
 import {
-  cpuPercents, fmtDuration, fmtMb, fmtRate, groupBy, projectOf,
-  type CpuTimes, type Pm2App, type ProcInfo,
+  cpuPercents,
+  fmtDuration,
+  fmtMb,
+  fmtRate,
+  groupBy,
+  projectOf,
+  type CpuTimes,
+  type DiskInfo,
+  type Pm2App,
+  type ProcInfo,
 } from "@/services/monitorParsers";
+import { explainCommandWithGemini } from "@/services/commandGuardService";
+import { redactReportText } from "@/services/devToolsService";
 
 type Tab = "procs" | "groups" | "projects" | "pm2";
 
 const C = {
-  bg: "#05070E", card: "#0F172A", line: "#1E293B", text: "#F8FAFC", mute: "#94A3B8", dim: "#64748B",
-  accent: "#7C3AED", ok: "#22C55E", warn: "#F59E0B", bad: "#EF4444",
+  bg: "#050507",
+  card: "#0C0C10",
+  inset: "#07070A",
+  line: "#1B1B22",
+  text: "#F8FAFC",
+  mute: "#8A8F98",
+  dim: "#525866",
+  accent: "#A855F7",
+  accentBg: "rgba(168,85,247,0.14)",
+  accentBorder: "rgba(168,85,247,0.45)",
+  ok: "#22C55E",
+  okBg: "rgba(34,197,94,0.12)",
+  warn: "#F59E0B",
+  bad: "#EF4444",
+  badBg: "rgba(239,68,68,0.12)",
+  cyan: "#38BDF8",
 };
+
 const tone = (pct: number) => (pct < 60 ? C.ok : pct < 85 ? C.warn : C.bad);
 
-function Bar({ pct, color }: { pct: number; color?: string }) {
-  const p = Math.max(0, Math.min(100, pct));
+function isNoiseMount(d: DiskInfo): boolean {
+  const m = d.mount;
+  const f = d.fs;
+  return (
+    m.startsWith("/sys") ||
+    m.startsWith("/proc") ||
+    m.startsWith("/dev") ||
+    m.startsWith("/run") ||
+    m.startsWith("/snap") ||
+    m === "/boot/efi" ||
+    f.startsWith("tmpfs") ||
+    f.startsWith("devtmpfs") ||
+    f.startsWith("efivarfs")
+  );
+}
+
+function ThinBar({ pct, color }: { pct: number; color?: string }) {
+  const p = Math.max(2, Math.min(100, pct));
   return (
     <View style={st.barBg}>
       <View style={[st.barFill, { width: `${p}%` as `${number}%`, backgroundColor: color ?? tone(p) }]} />
@@ -25,21 +77,36 @@ function Bar({ pct, color }: { pct: number; color?: string }) {
   );
 }
 
-function Spark({ data, color }: { data: number[]; color: string }) {
-  return (
-    <View style={st.spark}>
-      {data.map((v, i) => (
-        <View key={i} style={[st.sparkBar, { height: Math.max(2, (Math.min(100, v) / 100) * 36), backgroundColor: color }]} />
-      ))}
-    </View>
-  );
-}
+function MicroSpark({ data, color, maxVal = 100 }: { data: number[]; color: string; maxVal?: number }) {
+  const [w, setW] = useState(0);
+  const onLayout = (e: LayoutChangeEvent) => {
+    const next = Math.floor(e.nativeEvent.layout.width);
+    if (next > 0 && next !== w) setW(next);
+  };
+  const pts = data.length > 0 ? data : [0];
+  const ceiling = Math.max(maxVal, ...pts, 1);
+  const gap = 2;
+  const bw = w > 0 ? Math.max(2, Math.min(5, Math.floor((w - gap * (pts.length - 1)) / pts.length))) : 3;
 
-function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   return (
-    <TouchableOpacity onPress={onPress} style={[st.chip, active && st.chipActive]}>
-      <Text style={[st.chipTxt, active && { color: C.text }]}>{label}</Text>
-    </TouchableOpacity>
+    <View style={st.sparkWrap} onLayout={onLayout}>
+      {pts.map((v, i) => {
+        const ratio = Math.max(0.08, Math.min(1, v / ceiling));
+        return (
+          <View
+            key={i}
+            style={{
+              width: bw,
+              height: Math.round(ratio * 24),
+              backgroundColor: color,
+              opacity: 0.25 + ((i + 1) / pts.length) * 0.75,
+              borderRadius: 1.5,
+              marginRight: i === pts.length - 1 ? 0 : gap,
+            }}
+          />
+        );
+      })}
+    </View>
   );
 }
 
@@ -51,16 +118,19 @@ export default function MonitorScreen() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [cpuPct, setCpuPct] = useState<number[]>([]);
   const [cpuHist, setCpuHist] = useState<number[]>([]);
-  const [ramHist, setRamHist] = useState<number[]>([]);
+  const [netRxHist, setNetRxHist] = useState<number[]>([]);
   const [net, setNet] = useState({ rx: 0, tx: 0 });
   const [err, setErr] = useState("");
   const [intervalMs, setIntervalMs] = useState(5000);
-  const [tab, setTab] = useState<Tab>("procs");
+  const [tab, setTab] = useState<Tab>("pm2");
   const [sortBy, setSortBy] = useState<"ram" | "cpu">("ram");
   const [query, setQuery] = useState("");
   const [openPid, setOpenPid] = useState<number | null>(null);
+  const [showAllMounts, setShowAllMounts] = useState(false);
+
   const [pm2, setPm2] = useState<{ installed: boolean; apps: Pm2App[] } | null>(null);
-  const [pm2Log, setPm2Log] = useState<{ id: number; text: string } | null>(null);
+  const [pm2Log, setPm2Log] = useState<{ id: number; text: string; expanded: boolean } | null>(null);
+  const [aiNote, setAiNote] = useState<{ id: number; text: string; loading: boolean } | null>(null);
   const [pulling, setPulling] = useState(false);
 
   const prevCpu = useRef<CpuTimes[] | null>(null);
@@ -73,9 +143,10 @@ export default function MonitorScreen() {
     prevNet.current = null;
     setSnap(null);
     setCpuHist([]);
-    setRamHist([]);
+    setNetRxHist([]);
     setPm2(null);
     setPm2Log(null);
+    setAiNote(null);
     setErr("");
   }, [sessionId]);
 
@@ -83,8 +154,8 @@ export default function MonitorScreen() {
     if (!sessionId) return;
     try {
       setPm2(await fetchPm2(sessionId));
-    } catch (e: any) {
-      setErr(String(e?.message ?? e));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
     }
   }, [sessionId]);
 
@@ -95,23 +166,28 @@ export default function MonitorScreen() {
       const pct = prevCpu.current ? cpuPercents(prevCpu.current, s.cpu) : s.cpu.map(() => 0);
       prevCpu.current = s.cpu;
       const pn = prevNet.current;
+      let rxRate = 0;
+      let txRate = 0;
       if (pn) {
         const dt = (s.ts - pn.ts) / 1000;
-        if (dt > 0) setNet({ rx: Math.max(0, (s.net.rx - pn.rx) / dt), tx: Math.max(0, (s.net.tx - pn.tx) / dt) });
+        if (dt > 0) {
+          rxRate = Math.max(0, (s.net.rx - pn.rx) / dt);
+          txRate = Math.max(0, (s.net.tx - pn.tx) / dt);
+          setNet({ rx: rxRate, tx: txRate });
+        }
       }
       prevNet.current = { ts: s.ts, rx: s.net.rx, tx: s.net.tx };
       setSnap(s);
       setCpuPct(pct);
-      setCpuHist((h) => [...h.slice(-39), pct[0] ?? 0]);
-      setRamHist((h) => [...h.slice(-39), s.mem.totalMb > 0 ? (s.mem.usedMb / s.mem.totalMb) * 100 : 0]);
+      setCpuHist((h) => [...h.slice(-23), pct[0] ?? 0]);
+      setNetRxHist((h) => [...h.slice(-23), Math.round((rxRate + txRate) / 1024)]);
       setErr("");
       if (tabRef.current === "pm2") await loadPm2();
-    } catch (e: any) {
-      setErr(String(e?.message ?? e));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
     }
   }, [sessionId, loadPm2]);
 
-  // auto-refresh only while this screen is focused
   useFocusEffect(
     useCallback(() => {
       if (!sessionId) return;
@@ -119,7 +195,7 @@ export default function MonitorScreen() {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const loop = async () => {
         await refresh();
-        if (!stop) timer = setTimeout(loop, intervalMs);
+        if (!stop) timer = setTimeout(() => void loop(), intervalMs);
       };
       void loop();
       return () => {
@@ -129,81 +205,110 @@ export default function MonitorScreen() {
     }, [sessionId, intervalMs, refresh])
   );
 
-  const procs = snap?.procs;
-  const q = query.trim().toLowerCase();
-  const filtered = useMemo(() => {
-    const list = procs ?? [];
-    const f = q ? list.filter((p) => p.name.toLowerCase().includes(q) || p.cmd.toLowerCase().includes(q) || String(p.pid) === q) : list;
-    return [...f].sort((a, b) => (sortBy === "ram" ? b.rssMb - a.rssMb : b.cpu - a.cpu));
-  }, [procs, q, sortBy]);
-  const groups = useMemo(() => groupBy(filtered, (p) => p.name), [filtered]);
-  const cwdMap = snap?.cwd;
-  const projects = useMemo(() => groupBy(filtered, (p) => projectOf(cwdMap?.[p.pid])), [filtered, cwdMap]);
+  const procs: ProcInfo[] = snap ? snap.procs : [];
+  const filteredProcs = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = q
+      ? procs.filter((p) => p.name.toLowerCase().includes(q) || p.cmd.toLowerCase().includes(q) || String(p.pid).includes(q))
+      : procs;
+    return [...list].sort((a, b) => (sortBy === "ram" ? b.rssMb - a.rssMb : b.cpu - a.cpu));
+  }, [procs, query, sortBy]);
 
-  const confirmKill = (p: ProcInfo, force: boolean) => {
-    Alert.alert(
-      force ? `Force kill ${p.name}?` : `Terminate ${p.name}?`,
-      `PID ${p.pid} uses ${fmtMb(p.rssMb)} RAM.\n\n${p.cmd.slice(0, 160)}`,
-      [
+  const groups = useMemo(() => groupBy(filteredProcs, (p) => p.name), [filteredProcs]);
+  const projects = useMemo(() => groupBy(filteredProcs, (p) => projectOf(p.cmd)), [filteredProcs]);
+
+  const allDisks: DiskInfo[] = snap ? snap.disks : [];
+  const primaryDisk = allDisks.find((d) => d.mount === "/") ?? allDisks.find((d) => !isNoiseMount(d)) ?? allDisks[0] ?? null;
+  const extraDisks = allDisks.filter((d) => d !== primaryDisk && !isNoiseMount(d));
+  const hiddenCount = Math.max(0, allDisks.length - 1);
+
+  const ramPct = snap && snap.mem.totalMb > 0 ? Math.round((snap.mem.usedMb / snap.mem.totalMb) * 100) : 0;
+  const overallCpu = Math.round(cpuPct[0] ?? 0);
+  const coreCount = Math.max(1, cpuPct.length - 1);
+  const coreSummary = cpuPct
+    .slice(1, 5)
+    .map((v, i) => `C${i} ${Math.round(v)}%`)
+    .join(" · ");
+
+  const runPm2 = (app: Pm2App, action: "restart" | "stop" | "start") => {
+    if (!sessionId) return;
+    const go = async () => {
+      try {
+        await pm2Action(sessionId, action, app.id);
+        await loadPm2();
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : String(e));
+      }
+    };
+    if (action === "stop") {
+      Alert.alert("Stop PM2 App", `Stop "${app.name}" (id ${app.id})?`, [
         { text: "Cancel", style: "cancel" },
-        {
-          text: force ? "Force kill" : "Terminate",
-          style: "destructive",
-          onPress: async () => {
-            if (!sessionId) return;
-            try {
-              const r = await killProcess(sessionId, p.pid, force);
-              if (r.exitCode !== 0) Alert.alert("Failed", (r.stdout || r.stderr || "kill failed").slice(0, 300));
-            } catch (e: any) {
-              Alert.alert("Failed", String(e?.message ?? e));
-            }
-            setOpenPid(null);
-            setTimeout(() => void refresh(), 800);
-          },
+        { text: "Stop", style: "destructive", onPress: () => void go() },
+      ]);
+    } else {
+      void go();
+    }
+  };
+
+  const togglePm2Logs = async (app: Pm2App) => {
+    if (!sessionId) return;
+    if (pm2Log?.id === app.id) {
+      setPm2Log(null);
+      return;
+    }
+    try {
+      const text = await pm2Logs(sessionId, app.id, 40);
+      setPm2Log({ id: app.id, text, expanded: false });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const explainPm2Logs = async (app: Pm2App) => {
+    if (!sessionId) return;
+    setAiNote({ id: app.id, text: "", loading: true });
+    try {
+      const raw = pm2Log?.id === app.id ? pm2Log.text : await pm2Logs(sessionId, app.id, 40);
+      const safe = redactReportText(raw).slice(-2500);
+      const res = await explainCommandWithGemini(`Analyze these PM2 logs for ${app.name} and give root cause + fix:\n${safe}`);
+      setAiNote({ id: app.id, text: res, loading: false });
+    } catch (e) {
+      setAiNote({ id: app.id, text: e instanceof Error ? e.message : String(e), loading: false });
+    }
+  };
+
+  const confirmKill = (p: ProcInfo, sig: "TERM" | "KILL") => {
+    if (!sessionId) return;
+    Alert.alert(`Send SIG${sig}`, `Terminate ${p.name} (PID ${p.pid})?`, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: `SIG${sig}`,
+        style: "destructive",
+        onPress: async () => {
+          try {
+            await killProcess(sessionId, p.pid, sig === "KILL");
+            await refresh();
+          } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+          }
         },
-      ]
-    );
+      },
+    ]);
   };
 
-  const runPm2 = async (action: "restart" | "stop" | "start", app: Pm2App) => {
-    if (!sessionId) return;
-    try {
-      await pm2Action(sessionId, action, app.id);
-    } catch (e: any) {
-      Alert.alert("PM2", String(e?.message ?? e));
-    }
-    setTimeout(() => void loadPm2(), 600);
-  };
-
-  const showLogs = async (app: Pm2App) => {
-    if (!sessionId) return;
-    setPm2Log({ id: app.id, text: "Loading..." });
-    try {
-      setPm2Log({ id: app.id, text: await pm2Logs(sessionId, app.id) });
-    } catch (e: any) {
-      setPm2Log({ id: app.id, text: String(e?.message ?? e) });
-    }
-  };
-
-  if (!active) {
+  if (!active || !sessionId) {
     return (
-      <View style={st.root}>
-        <Text style={st.empty}>Connect to a host first (Hosts tab) to see live server stats.</Text>
+      <View style={st.emptyWrap}>
+        <Text style={st.emptyTitle}>No active SSH session</Text>
+        <Text style={st.emptySub}>Connect to a host from the Hosts tab to stream live server metrics.</Text>
       </View>
     );
   }
 
-  const mem = snap?.mem;
-  const ramPct = mem && mem.totalMb > 0 ? (mem.usedMb / mem.totalMb) * 100 : 0;
-  const swapPct = mem && mem.swapTotalMb > 0 ? (mem.swapUsedMb / mem.swapTotalMb) * 100 : 0;
-  const cpuAll = cpuPct[0] ?? 0;
-  const totalMb = mem?.totalMb ?? 0;
-
   return (
     <ScrollView
       style={st.root}
-      contentContainerStyle={{ paddingBottom: 40 }}
-      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={st.content}
       refreshControl={
         <RefreshControl
           refreshing={pulling}
@@ -216,220 +321,364 @@ export default function MonitorScreen() {
         />
       }
     >
-      <View style={st.rowBetween}>
-        <View style={st.row}>
-          <View style={[st.dot, { backgroundColor: err ? C.bad : C.ok }]} />
-          <Text style={st.h}>{active.label}</Text>
+      {/* Compact single-row header */}
+      <View style={st.topRow}>
+        <View style={st.hostLeft}>
+          <View style={st.liveDot} />
+          <Text numberOfLines={1} style={st.hostName}>{active.label}</Text>
+          {snap ? <Text style={st.uptime}>up {fmtDuration(snap.uptimeSec)}</Text> : null}
         </View>
-        <View style={st.row}>
-          {[2000, 5000, 10000].map((ms) => (
-            <Chip key={ms} label={`${ms / 1000}s`} active={intervalMs === ms} onPress={() => setIntervalMs(ms)} />
-          ))}
+        <View style={st.segPill}>
+          {([2000, 5000, 10000] as const).map((ms) => {
+            const on = intervalMs === ms;
+            return (
+              <TouchableOpacity key={ms} onPress={() => setIntervalMs(ms)} style={[st.segItem, on && st.segItemOn]}>
+                <Text style={[st.segTxt, on && st.segTxtOn]}>{ms / 1000}s</Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
       </View>
 
-      {err ? <Text style={st.errBox}>{err}</Text> : null}
-      {!snap ? <Text style={st.empty}>Loading server stats...</Text> : null}
+      {err ? (
+        <View style={st.errBox}>
+          <Text style={st.errTxt}>{err}</Text>
+        </View>
+      ) : null}
 
-      {snap && mem ? (
+      {!snap ? (
+        <View style={st.loadingRow}>
+          <ActivityIndicator size="small" color={C.accent} />
+          <Text style={st.dimTxt}>Loading live telemetry...</Text>
+        </View>
+      ) : (
         <>
-          <View style={st.card}>
-            <View style={st.rowBetween}>
-              <Text style={st.label}>RAM</Text>
-              <Text style={[st.big, { color: tone(ramPct) }]}>{ramPct.toFixed(0)}%</Text>
+          {/* 2x2 Obsidian Bento Grid */}
+          <View style={st.bentoGrid}>
+            {/* Tile 1: RAM */}
+            <View style={st.bentoCard}>
+              <Text style={st.tileLabel}>RAM</Text>
+              <Text style={st.bigVal}>{ramPct}%</Text>
+              <ThinBar pct={ramPct} color={ramPct < 75 ? C.accent : tone(ramPct)} />
+              <Text numberOfLines={1} style={st.tileMeta}>
+                {fmtMb(snap.mem.usedMb)} / {fmtMb(snap.mem.totalMb)}
+              </Text>
+              <Text numberOfLines={1} style={st.tileSub}>
+                {snap.mem.swapTotalMb > 0
+                  ? `Swap ${fmtMb(snap.mem.swapUsedMb)} / ${fmtMb(snap.mem.swapTotalMb)}`
+                  : `Cache ${fmtMb(snap.mem.cachedMb)}`}
+              </Text>
             </View>
-            <Text style={st.body}>{fmtMb(mem.usedMb)} used of {fmtMb(mem.totalMb)}</Text>
-            <Bar pct={ramPct} />
-            <Text style={st.sub}>Available {fmtMb(mem.availMb)}  ·  Cache {fmtMb(mem.cachedMb)}</Text>
-            <Spark data={ramHist} color={tone(ramPct)} />
-            {mem.swapTotalMb > 0 ? (
-              <>
-                <Text style={[st.sub, { marginTop: 8 }]}>Swap {fmtMb(mem.swapUsedMb)} / {fmtMb(mem.swapTotalMb)}</Text>
-                <Bar pct={swapPct} />
-              </>
-            ) : null}
+
+            {/* Tile 2: CPU */}
+            <View style={st.bentoCard}>
+              <Text style={st.tileLabel}>CPU · {coreCount}c</Text>
+              <Text style={st.bigVal}>{overallCpu}%</Text>
+              <MicroSpark data={cpuHist} color={C.accent} maxVal={100} />
+              <Text numberOfLines={1} style={st.tileSub}>{coreSummary || "Sampling..."}</Text>
+            </View>
+
+            {/* Tile 3: Disk / */}
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => setShowAllMounts((v) => !v)}
+              style={st.bentoCard}
+            >
+              <Text style={st.tileLabel}>DISK {primaryDisk?.mount ?? "/"}</Text>
+              <Text style={st.bigVal}>{primaryDisk ? `${primaryDisk.pct}%` : "--"}</Text>
+              <ThinBar pct={primaryDisk?.pct ?? 0} />
+              <Text numberOfLines={1} style={st.tileMeta}>
+                {primaryDisk ? `${fmtMb(primaryDisk.usedMb)} / ${fmtMb(primaryDisk.sizeMb)}` : "No mounts"}
+              </Text>
+              <Text numberOfLines={1} style={st.tileSub}>
+                {hiddenCount > 0 ? (showAllMounts ? "Hide mounts" : `+${hiddenCount} mounts`) : "Primary volume"}
+              </Text>
+            </TouchableOpacity>
+
+            {/* Tile 4: Network & Load */}
+            <View style={st.bentoCard}>
+              <Text style={st.tileLabel}>NETWORK & LOAD</Text>
+              <View style={st.netRow}>
+                <Text numberOfLines={1} style={st.netVal}>↓ {fmtRate(net.rx)}</Text>
+                <Text numberOfLines={1} style={st.netVal}>↑ {fmtRate(net.tx)}</Text>
+              </View>
+              <MicroSpark data={netRxHist} color={C.cyan} maxVal={Math.max(25, ...netRxHist)} />
+              <Text numberOfLines={1} style={st.tileSub}>Load {snap.load}</Text>
+            </View>
           </View>
 
-          <View style={st.card}>
-            <View style={st.rowBetween}>
-              <Text style={st.label}>CPU ({snap.cores} cores)</Text>
-              <Text style={[st.big, { color: tone(cpuAll) }]}>{cpuAll.toFixed(0)}%</Text>
-            </View>
-            <Bar pct={cpuAll} />
-            <Spark data={cpuHist} color={tone(cpuAll)} />
-            <View style={st.coreWrap}>
-              {cpuPct.slice(1).map((v, i) => (
-                <View key={i} style={st.core}>
-                  <Text style={st.sub}>C{i} {v.toFixed(0)}%</Text>
-                  <Bar pct={v} />
+          {showAllMounts ? (
+            <View style={st.mountsCard}>
+              <Text style={st.tileLabel}>ALL VOLUMES</Text>
+              {(extraDisks.length > 0 ? extraDisks : allDisks).map((d) => (
+                <View key={d.mount + d.fs} style={st.mountRow}>
+                  <View style={st.mountHead}>
+                    <Text numberOfLines={1} ellipsizeMode="middle" style={st.mountPath}>{d.mount}</Text>
+                    <Text style={st.mountMeta}>{fmtMb(d.usedMb)} / {fmtMb(d.sizeMb)} ({d.pct}%)</Text>
+                  </View>
+                  <ThinBar pct={d.pct} />
                 </View>
               ))}
             </View>
-            <Text style={st.sub}>Load {snap.load}  ·  Uptime {fmtDuration(snap.uptimeSec)}</Text>
-            <Text style={st.sub}>Network  ↓ {fmtRate(net.rx)}   ↑ {fmtRate(net.tx)}</Text>
-          </View>
-
-          <View style={st.card}>
-            <Text style={st.label}>Disks</Text>
-            {snap.disks.map((d) => (
-              <View key={d.mount} style={{ marginTop: 8 }}>
-                <View style={st.rowBetween}>
-                  <Text style={st.body}>{d.mount}</Text>
-                  <Text style={st.sub}>{fmtMb(d.usedMb)} / {fmtMb(d.sizeMb)}  ({d.pct}%)</Text>
-                </View>
-                <Bar pct={d.pct} />
-              </View>
-            ))}
-          </View>
+          ) : null}
         </>
-      ) : null}
+      )}
 
-      <View style={[st.row, { marginBottom: 8 }]}>
-        <Chip label="Processes" active={tab === "procs"} onPress={() => setTab("procs")} />
-        <Chip label="Groups" active={tab === "groups"} onPress={() => setTab("groups")} />
-        <Chip label="Projects" active={tab === "projects"} onPress={() => setTab("projects")} />
-        <Chip
-          label="PM2"
-          active={tab === "pm2"}
-          onPress={() => {
-            setTab("pm2");
-            void loadPm2();
-          }}
-        />
+      {/* Single-Row Full-Width Segmented Tab Bar */}
+      <View style={st.tabBar}>
+        {([
+          ["procs", "Processes"],
+          ["groups", "Groups"],
+          ["projects", "Projects"],
+          ["pm2", "PM2"],
+        ] as const).map(([key, label]) => {
+          const on = tab === key;
+          return (
+            <TouchableOpacity
+              key={key}
+              onPress={() => {
+                setTab(key);
+                if (key === "pm2") void loadPm2();
+              }}
+              style={[st.tabItem, on && st.tabItemOn]}
+            >
+              <Text numberOfLines={1} style={[st.tabTxt, on && st.tabTxtOn]}>{label}</Text>
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
+      {/* Processes / Groups / Projects */}
       {tab !== "pm2" ? (
-        <>
-          <TextInput value={query} onChangeText={setQuery} placeholder="Search name, command or PID" placeholderTextColor={C.dim} style={st.input} />
-          <View style={[st.row, { marginBottom: 8 }]}>
-            <Text style={st.sub}>Sort by</Text>
-            <Chip label="RAM" active={sortBy === "ram"} onPress={() => setSortBy("ram")} />
-            <Chip label="CPU avg" active={sortBy === "cpu"} onPress={() => setSortBy("cpu")} />
+        <View>
+          <View style={st.filterRow}>
+            <TextInput
+              placeholder="Filter name, command or PID"
+              placeholderTextColor={C.dim}
+              value={query}
+              onChangeText={setQuery}
+              style={st.searchInp}
+              autoCapitalize="none"
+            />
+            <View style={st.segPill}>
+              {(["ram", "cpu"] as const).map((k) => {
+                const on = sortBy === k;
+                return (
+                  <TouchableOpacity key={k} onPress={() => setSortBy(k)} style={[st.segItem, on && st.segItemOn]}>
+                    <Text style={[st.segTxt, on && st.segTxtOn]}>{k.toUpperCase()}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
-          <Text style={[st.sub, { marginBottom: 8 }]}>Top 60 processes by RAM. Process CPU is the average since the process started.</Text>
-        </>
+
+          {tab === "procs"
+            ? filteredProcs.slice(0, 60).map((p) => {
+                const open = openPid === p.pid;
+                return (
+                  <TouchableOpacity
+                    key={p.pid}
+                    activeOpacity={0.85}
+                    onPress={() => setOpenPid(open ? null : p.pid)}
+                    style={st.rowCard}
+                  >
+                    <View style={st.rowTop}>
+                      <Text numberOfLines={1} style={st.rowTitle}>{p.name}</Text>
+                      <Text style={st.rowMetric}>{fmtMb(p.rssMb)} · {p.cpu.toFixed(1)}%</Text>
+                    </View>
+                    <Text numberOfLines={1} style={st.rowSub}>pid {p.pid} · {p.user} · up {fmtDuration(p.etimes)}</Text>
+                    {open ? (
+                      <View style={st.detailBox}>
+                        <Text selectable style={st.monoTxt}>{p.cmd}</Text>
+                        <View style={st.ghostRow}>
+                          <TouchableOpacity style={st.ghostBtn} onPress={() => confirmKill(p, "TERM")}>
+                            <Text style={[st.ghostTxt, { color: C.warn }]}>SIGTERM</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={[st.ghostBtn, { borderColor: "rgba(239,68,68,0.4)" }]} onPress={() => confirmKill(p, "KILL")}>
+                            <Text style={[st.ghostTxt, { color: C.bad }]}>SIGKILL</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    ) : null}
+                  </TouchableOpacity>
+                );
+              })
+            : (tab === "groups" ? groups : projects).map((g) => (
+                <View key={g.key} style={st.rowCard}>
+                  <View style={st.rowTop}>
+                    <Text numberOfLines={1} style={st.rowTitle}>{g.key}</Text>
+                    <Text style={st.rowMetric}>{fmtMb(g.rssMb)} · {g.cpu.toFixed(1)}%</Text>
+                  </View>
+                  <Text numberOfLines={1} style={st.rowSub}>{g.count} procs · {g.names.slice(0, 4).join(", ")}</Text>
+                </View>
+              ))}
+        </View>
       ) : null}
 
-      {tab === "procs"
-        ? filtered.slice(0, 50).map((p) => (
-            <TouchableOpacity key={p.pid} style={st.card} onPress={() => setOpenPid(openPid === p.pid ? null : p.pid)} activeOpacity={0.8}>
-              <View style={st.rowBetween}>
-                <View style={{ flex: 1 }}>
-                  <Text style={st.name}>{p.name}</Text>
-                  <Text style={st.sub}>PID {p.pid} · {p.user} · up {fmtDuration(p.etimes)}</Text>
+      {/* PM2 Tab — Sleek Ghost Actions + Compact Log Box */}
+      {tab === "pm2" ? (
+        <View>
+          {!pm2 ? <Text style={st.dimTxt}>Loading PM2 services...</Text> : null}
+          {pm2 && !pm2.installed ? <Text style={st.dimTxt}>PM2 is not installed on this server.</Text> : null}
+          {pm2 && pm2.installed && pm2.apps.length === 0 ? <Text style={st.dimTxt}>No PM2 apps running.</Text> : null}
+          {pm2?.apps.map((a) => {
+            const online = a.status === "online";
+            const logOpen = pm2Log?.id === a.id;
+            const aiOpen = aiNote?.id === a.id;
+            return (
+              <View key={a.id} style={st.pm2Card}>
+                <View style={st.rowTop}>
+                  <View style={st.pm2Left}>
+                    <View style={[st.statusDot, { backgroundColor: online ? C.ok : C.bad }]} />
+                    <Text numberOfLines={1} style={st.pm2Name}>{a.name}</Text>
+                    <View style={[st.statusPill, { backgroundColor: online ? C.okBg : C.badBg }]}>
+                      <Text style={[st.statusPillTxt, { color: online ? C.ok : C.bad }]}>{a.status.toUpperCase()}</Text>
+                    </View>
+                  </View>
+                  <Text style={st.rowMetric}>{fmtMb(a.memMb)} · {a.cpu}%</Text>
                 </View>
-                <View style={{ alignItems: "flex-end" }}>
-                  <Text style={[st.big, { fontSize: 16, color: totalMb > 0 ? tone((p.rssMb / totalMb) * 400) : C.text }]}>{fmtMb(p.rssMb)}</Text>
-                  <Text style={st.sub}>{p.cpu.toFixed(1)}% cpu</Text>
+
+                <Text style={st.rowSub}>
+                  id {a.id} · {a.restarts} restarts · up {fmtDuration(a.uptimeSec)}
+                </Text>
+
+                <View style={st.ghostRow}>
+                  <TouchableOpacity style={st.ghostBtn} onPress={() => runPm2(a, "restart")}>
+                    <Text style={[st.ghostTxt, { color: "#C084FC" }]}>Restart</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={st.ghostBtn} onPress={() => runPm2(a, online ? "stop" : "start")}>
+                    <Text style={[st.ghostTxt, { color: online ? C.warn : C.ok }]}>{online ? "Stop" : "Start"}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={st.ghostBtn} onPress={() => void togglePm2Logs(a)}>
+                    <Text style={st.ghostTxt}>{logOpen ? "Hide" : "Logs"}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[st.ghostBtn, st.ghostAi]} onPress={() => void explainPm2Logs(a)}>
+                    <Text style={[st.ghostTxt, { color: "#D8B4FE" }]}>AI Fix</Text>
+                  </TouchableOpacity>
                 </View>
-              </View>
-              {openPid === p.pid ? (
-                <View style={{ marginTop: 8 }}>
-                  <Text selectable style={st.mono}>{p.cmd}</Text>
-                  <Text style={st.sub}>cwd: {snap?.cwd[p.pid] || "unknown"}</Text>
-                  <View style={[st.row, { marginTop: 8 }]}>
-                    <TouchableOpacity style={st.btn} onPress={() => confirmKill(p, false)}>
-                      <Text style={st.btnTxt}>Terminate</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={[st.btn, { backgroundColor: C.bad }]} onPress={() => confirmKill(p, true)}>
-                      <Text style={st.btnTxt}>Force kill</Text>
+
+                {aiOpen && aiNote ? (
+                  <View style={st.aiBox}>
+                    <View style={st.rowTop}>
+                      <Text style={st.tileLabel}>GEMINI ANALYSIS (REDACTED)</Text>
+                      <TouchableOpacity onPress={() => setAiNote(null)}>
+                        <Text style={st.closeTxt}>Close</Text>
+                      </TouchableOpacity>
+                    </View>
+                    {aiNote.loading ? (
+                      <ActivityIndicator size="small" color={C.accent} style={{ marginVertical: 8 }} />
+                    ) : (
+                      <Text selectable style={st.aiTxt}>{aiNote.text}</Text>
+                    )}
+                  </View>
+                ) : null}
+
+                {logOpen && pm2Log ? (
+                  <View style={st.logBox}>
+                    <ScrollView nestedScrollEnabled style={{ maxHeight: pm2Log.expanded ? 320 : 120 }}>
+                      <Text selectable style={st.monoTxt}>{pm2Log.text || "(empty logs)"}</Text>
+                    </ScrollView>
+                    <TouchableOpacity
+                      style={st.logFooter}
+                      onPress={() => setPm2Log((prev) => (prev ? { ...prev, expanded: !prev.expanded } : null))}
+                    >
+                      <Text style={st.logFooterTxt}>{pm2Log.expanded ? "Collapse Logs" : "Expand Logs"}</Text>
                     </TouchableOpacity>
                   </View>
-                </View>
-              ) : null}
-            </TouchableOpacity>
-          ))
-        : null}
-
-      {tab === "groups" || tab === "projects"
-        ? (tab === "groups" ? groups : projects).slice(0, 40).map((g) => (
-            <View key={g.key} style={st.card}>
-              <View style={st.rowBetween}>
-                <View style={{ flex: 1 }}>
-                  <Text style={st.name}>{g.key}{tab === "groups" ? `  ×${g.count}` : ""}</Text>
-                  <Text style={st.sub}>
-                    {tab === "projects" ? `${g.count} process${g.count > 1 ? "es" : ""} · ${g.names.slice(0, 4).join(", ")}` : `${g.cpu.toFixed(1)}% cpu (avg)`}
-                  </Text>
-                </View>
-                <Text style={[st.big, { fontSize: 16 }]}>{fmtMb(g.rssMb)}</Text>
+                ) : null}
               </View>
-              <Bar pct={totalMb > 0 ? (g.rssMb / totalMb) * 100 : 0} color={C.accent} />
-            </View>
-          ))
-        : null}
-
-      {tab === "pm2" ? (
-        <>
-          {!pm2 ? <Text style={st.empty}>Loading PM2...</Text> : null}
-          {pm2 && !pm2.installed ? <Text style={st.empty}>PM2 not found on this server.</Text> : null}
-          {pm2 && pm2.installed && pm2.apps.length === 0 ? <Text style={st.empty}>No PM2 apps running.</Text> : null}
-          {pm2?.apps.map((a) => (
-            <View key={`${a.id}-${a.name}`} style={st.card}>
-              <View style={st.rowBetween}>
-                <View style={{ flex: 1 }}>
-                  <Text style={st.name}>{a.name}</Text>
-                  <Text style={st.sub}>
-                    id {a.id} · {a.restarts} restarts · up {fmtDuration(a.uptimeSec)}
-                  </Text>
-                </View>
-                <View style={{ alignItems: "flex-end" }}>
-                  <Text style={[st.big, { fontSize: 16 }]}>{fmtMb(a.memMb)}</Text>
-                  <Text style={st.sub}>{a.cpu.toFixed(0)}% cpu</Text>
-                </View>
-              </View>
-              <Text style={[st.status, { color: a.status === "online" ? C.ok : a.status === "stopped" ? C.warn : C.bad }]}>{a.status}</Text>
-              <View style={st.row}>
-                <TouchableOpacity style={st.btn} onPress={() => void runPm2("restart", a)}>
-                  <Text style={st.btnTxt}>Restart</Text>
-                </TouchableOpacity>
-                {a.status === "online" ? (
-                  <TouchableOpacity style={[st.btn, { backgroundColor: C.warn }]} onPress={() => void runPm2("stop", a)}>
-                    <Text style={st.btnTxt}>Stop</Text>
-                  </TouchableOpacity>
-                ) : (
-                  <TouchableOpacity style={[st.btn, { backgroundColor: C.ok }]} onPress={() => void runPm2("start", a)}>
-                    <Text style={st.btnTxt}>Start</Text>
-                  </TouchableOpacity>
-                )}
-                <TouchableOpacity style={[st.btn, { backgroundColor: C.line }]} onPress={() => void showLogs(a)}>
-                  <Text style={st.btnTxt}>Logs</Text>
-                </TouchableOpacity>
-              </View>
-              {pm2Log?.id === a.id ? <Text selectable style={[st.mono, { marginTop: 8 }]}>{pm2Log.text}</Text> : null}
-            </View>
-          ))}
-        </>
+            );
+          })}
+        </View>
       ) : null}
     </ScrollView>
   );
 }
 
 const st = StyleSheet.create({
-  root: { flex: 1, backgroundColor: C.bg, padding: 12 },
-  row: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 },
-  card: { backgroundColor: C.card, borderRadius: 14, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: C.line },
-  h: { color: C.text, fontSize: 18, fontWeight: "700" },
-  label: { color: C.mute, fontSize: 13, fontWeight: "700", letterSpacing: 0.5 },
-  big: { color: C.text, fontSize: 22, fontWeight: "800" },
-  body: { color: C.text, fontSize: 14, marginBottom: 6 },
-  sub: { color: C.mute, fontSize: 13, marginTop: 2 },
-  name: { color: C.text, fontSize: 15, fontWeight: "700" },
-  mono: { color: "#CBD5E1", fontFamily: "monospace", fontSize: 12, backgroundColor: "#090D16", padding: 8, borderRadius: 8 },
-  dot: { width: 10, height: 10, borderRadius: 5 },
-  chip: { backgroundColor: C.card, borderWidth: 1, borderColor: C.line, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, minHeight: 36, justifyContent: "center" },
-  chipActive: { backgroundColor: C.accent, borderColor: C.accent },
-  chipTxt: { color: C.mute, fontSize: 13, fontWeight: "700" },
-  barBg: { height: 8, backgroundColor: C.line, borderRadius: 4, overflow: "hidden", marginVertical: 4 },
-  barFill: { height: 8, borderRadius: 4 },
-  spark: { flexDirection: "row", alignItems: "flex-end", height: 36, gap: 1, marginTop: 8 },
-  sparkBar: { flex: 1, borderRadius: 1, opacity: 0.85 },
-  coreWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10, marginBottom: 4 },
-  core: { width: "47%" },
-  input: { backgroundColor: C.card, color: C.text, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: C.line, marginBottom: 8, fontSize: 14 },
-  btn: { backgroundColor: C.accent, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, minHeight: 40, justifyContent: "center" },
-  btnTxt: { color: C.text, fontSize: 13, fontWeight: "700" },
-  status: { fontSize: 13, fontWeight: "700", marginVertical: 6 },
-  empty: { color: C.dim, textAlign: "center", marginTop: 40, fontSize: 14 },
-  errBox: { color: "#FCA5A5", backgroundColor: "rgba(220,38,38,0.15)", padding: 10, borderRadius: 10, marginBottom: 8, fontSize: 13 },
+  root: { flex: 1, backgroundColor: C.bg },
+  content: { padding: 12, paddingBottom: 28 },
+  emptyWrap: { flex: 1, backgroundColor: C.bg, justifyContent: "center", alignItems: "center", padding: 24 },
+  emptyTitle: { color: C.text, fontSize: 15, fontWeight: "700", marginBottom: 6 },
+  emptySub: { color: C.mute, fontSize: 12, textAlign: "center" },
+
+  topRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12, gap: 8 },
+  hostLeft: { flexDirection: "row", alignItems: "center", flex: 1, gap: 7 },
+  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: C.ok },
+  hostName: { color: C.text, fontSize: 16, fontWeight: "700", maxWidth: 140 },
+  uptime: { color: C.mute, fontSize: 11, fontFamily: "monospace" },
+
+  segPill: { flexDirection: "row", backgroundColor: C.card, borderRadius: 8, borderWidth: 1, borderColor: C.line, padding: 2 },
+  segItem: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+  segItemOn: { backgroundColor: C.accentBg, borderWidth: 1, borderColor: C.accentBorder },
+  segTxt: { color: C.mute, fontSize: 11, fontWeight: "600", fontFamily: "monospace" },
+  segTxtOn: { color: C.text },
+
+  errBox: { backgroundColor: C.badBg, borderWidth: 1, borderColor: "rgba(239,68,68,0.35)", borderRadius: 8, padding: 8, marginBottom: 10 },
+  errTxt: { color: "#FCA5A5", fontSize: 11 },
+  loadingRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 20 },
+  dimTxt: { color: C.mute, fontSize: 12, textAlign: "center", paddingVertical: 12 },
+
+  bentoGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", rowGap: 8, marginBottom: 12 },
+  bentoCard: {
+    width: "48.8%",
+    backgroundColor: C.card,
+    borderWidth: 1,
+    borderColor: C.line,
+    borderRadius: 12,
+    padding: 11,
+    justifyContent: "space-between",
+  },
+  tileLabel: { color: C.mute, fontSize: 10, fontWeight: "700", letterSpacing: 0.7 },
+  bigVal: { color: C.text, fontSize: 22, fontWeight: "700", fontFamily: "monospace", marginVertical: 4 },
+  barBg: { height: 3, backgroundColor: "#1A1A22", borderRadius: 2, overflow: "hidden", marginVertical: 5 },
+  barFill: { height: 3, borderRadius: 2 },
+  tileMeta: { color: "#CBD5E1", fontSize: 11, fontFamily: "monospace", marginTop: 2 },
+  tileSub: { color: C.dim, fontSize: 10, fontFamily: "monospace", marginTop: 2 },
+  sparkWrap: { height: 26, flexDirection: "row", alignItems: "flex-end", overflow: "hidden", marginVertical: 4 },
+  netRow: { flexDirection: "row", justifyContent: "space-between", marginTop: 6, marginBottom: 2 },
+  netVal: { color: C.text, fontSize: 12, fontWeight: "700", fontFamily: "monospace" },
+
+  mountsCard: { backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 12, padding: 11, marginBottom: 12, gap: 8 },
+  mountRow: { gap: 3 },
+  mountHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+  mountPath: { color: C.text, fontSize: 11, fontFamily: "monospace", flex: 1 },
+  mountMeta: { color: C.mute, fontSize: 10, fontFamily: "monospace" },
+
+  tabBar: { flexDirection: "row", backgroundColor: C.card, borderRadius: 10, borderWidth: 1, borderColor: C.line, padding: 3, marginBottom: 12 },
+  tabItem: { flex: 1, paddingVertical: 7, borderRadius: 7, alignItems: "center" },
+  tabItemOn: { backgroundColor: "#1C1826", borderWidth: 1, borderColor: C.accentBorder },
+  tabTxt: { color: C.mute, fontSize: 11, fontWeight: "600" },
+  tabTxtOn: { color: C.text, fontWeight: "700" },
+
+  filterRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 10 },
+  searchInp: { flex: 1, backgroundColor: C.card, color: C.text, borderWidth: 1, borderColor: C.line, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12 },
+
+  rowCard: { backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 10, padding: 10, marginBottom: 8 },
+  rowTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+  rowTitle: { color: C.text, fontSize: 13, fontWeight: "700", flex: 1 },
+  rowMetric: { color: "#CBD5E1", fontSize: 11, fontFamily: "monospace" },
+  rowSub: { color: C.dim, fontSize: 11, fontFamily: "monospace", marginTop: 3 },
+  detailBox: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: C.line },
+
+  pm2Card: { backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 12, padding: 12, marginBottom: 10 },
+  pm2Left: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1 },
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
+  pm2Name: { color: C.text, fontSize: 14, fontWeight: "700", maxWidth: 130 },
+  statusPill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
+  statusPillTxt: { fontSize: 9, fontWeight: "700", letterSpacing: 0.5 },
+
+  ghostRow: { flexDirection: "row", gap: 6, marginTop: 10 },
+  ghostBtn: { flex: 1, paddingVertical: 7, borderRadius: 8, backgroundColor: "#09090D", borderWidth: 1, borderColor: C.line, alignItems: "center" },
+  ghostAi: { borderColor: C.accentBorder, backgroundColor: C.accentBg },
+  ghostTxt: { color: C.text, fontSize: 11, fontWeight: "600" },
+
+  aiBox: { marginTop: 10, backgroundColor: C.inset, borderWidth: 1, borderColor: C.accentBorder, borderRadius: 8, padding: 9 },
+  aiTxt: { color: "#E2E8F0", fontSize: 11, lineHeight: 16, marginTop: 4 },
+  closeTxt: { color: C.mute, fontSize: 11 },
+
+  logBox: { marginTop: 10, backgroundColor: C.inset, borderWidth: 1, borderColor: C.line, borderRadius: 8, padding: 8 },
+  monoTxt: { color: "#CBD5E1", fontSize: 10, fontFamily: "monospace", lineHeight: 15 },
+  logFooter: { marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: C.line, alignItems: "center" },
+  logFooterTxt: { color: "#C084FC", fontSize: 11, fontWeight: "600" },
 });

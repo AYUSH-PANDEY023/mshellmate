@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { Keyboard, ScrollView, StyleSheet, Text, TouchableOpacity, View, Modal, TextInput } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import type { TerminalThemeName } from "@/types/ssh";
 
@@ -44,6 +44,7 @@ export const TerminalWebView: React.FC<Props> = ({
 }) => {
   const webRef = useRef<WebView>(null);
   const [kbOpen, setKbOpen] = useState(false);
+  const [copyText, setCopyText] = useState<string | null>(null);
   const [ctrlOn, setCtrlOn] = useState(false);
   const [altOn, setAltOn] = useState(false);
 
@@ -68,7 +69,44 @@ export const TerminalWebView: React.FC<Props> = ({
 </head>
 <body>
   <div id="term"></div>
-  <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js">
+  function dumpTermBuffer() {
+    try {
+      var buf = term.buffer.active;
+      var total = buf.length;
+      var start = Math.max(0, total - 250);
+      var lines = [];
+      for (var i = start; i < total; i++) {
+        var ln = buf.getLine(i);
+        if (ln) lines.push(ln.translateToString(true));
+      }
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      return lines.join("\n");
+    } catch (e) { return ""; }
+  }
+  window.__openCopyMode = function() {
+    window.ReactNativeWebView.postMessage(JSON.stringify({ type: "openCopy", text: dumpTermBuffer() }));
+  };
+  var lpTimer = null, lpX = 0, lpY = 0;
+  document.addEventListener("touchstart", function(ev) {
+    if (ev.touches.length !== 1) { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } return; }
+    lpX = ev.touches[0].clientX;
+    lpY = ev.touches[0].clientY;
+    lpTimer = setTimeout(function() {
+      lpTimer = null;
+      window.__openCopyMode();
+    }, 520);
+  }, { passive: true });
+  document.addEventListener("touchmove", function(ev) {
+    if (!lpTimer || !ev.touches.length) return;
+    if (Math.abs(ev.touches[0].clientX - lpX) > 10 || Math.abs(ev.touches[0].clientY - lpY) > 10) {
+      clearTimeout(lpTimer); lpTimer = null;
+    }
+  }, { passive: true });
+  document.addEventListener("touchend", function() { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } }, { passive: true });
+  document.addEventListener("touchcancel", function() { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } }, { passive: true });
+
+</script>
   <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
   <script>
     const el = document.getElementById('term');
@@ -167,6 +205,7 @@ export const TerminalWebView: React.FC<Props> = ({
       />
       {kbOpen ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" style={styles.extraBar} contentContainerStyle={styles.extraContent}>
+          <TouchableOpacity style={styles.keyBtn} onPress={() => webRef.current?.injectJavaScript("window.__openCopyMode && window.__openCopyMode(); true;")}><Text style={[styles.keyText, { color: "#C084FC" }]}>Copy</Text></TouchableOpacity>
           {EXTRA_KEYS.map((k) => {
             const active = (k.seq === "__CTRL__" && ctrlOn) || (k.seq === "__ALT__" && altOn);
             return (
@@ -185,7 +224,37 @@ export const TerminalWebView: React.FC<Props> = ({
           })}
         </ScrollView>
       ) : null}
-    </View>
+    
+      <Modal visible={copyText !== null} animationType="fade" transparent onRequestClose={() => setCopyText(null)}>
+        <View style={{ flex: 1, backgroundColor: "rgba(5,5,7,0.95)", padding: 14, paddingTop: 42 }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+            <Text style={{ color: "#F8FAFC", fontSize: 14, fontWeight: "700" }}>Select & Copy Output</Text>
+            <TouchableOpacity onPress={() => setCopyText(null)} style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, backgroundColor: "#1B1B22" }}>
+              <Text style={{ color: "#C084FC", fontSize: 12, fontWeight: "700" }}>Done</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={{ color: "#8A8F98", fontSize: 11, marginBottom: 8 }}>Long-press any word below to Copy or Select All.</Text>
+          <TextInput
+            multiline
+            editable={false}
+            scrollEnabled
+            value={copyText ?? ""}
+            style={{
+              flex: 1,
+              backgroundColor: "#0C0C10",
+              color: "#E2E8F0",
+              borderWidth: 1,
+              borderColor: "#1B1B22",
+              borderRadius: 10,
+              padding: 10,
+              fontFamily: "monospace",
+              fontSize: 12,
+              textAlignVertical: "top",
+            }}
+          />
+        </View>
+      </Modal>
+</View>
   );
 };
 
