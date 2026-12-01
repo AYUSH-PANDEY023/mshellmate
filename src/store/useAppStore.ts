@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { HostConfig, SnippetItem, TerminalSession, TerminalThemeName } from "@/types/ssh";
+import type { HostConfig, KeywordRule, SnippetItem, TerminalFontFamily, TerminalSession, TerminalThemeName } from "@/types/ssh";
 
 interface AppState {
   hosts: HostConfig[];
@@ -8,6 +8,8 @@ interface AppState {
   snippets: SnippetItem[];
   theme: TerminalThemeName;
   fontSize: number;
+  fontFamily: TerminalFontFamily;
+  keywordRules: KeywordRule[];
   language: "en" | "hi";
   flagSecure: boolean;
   setHosts: (hosts: HostConfig[]) => void;
@@ -18,6 +20,8 @@ interface AppState {
   setSnippets: (s: SnippetItem[]) => void;
   setFontSize: (size: number) => void;
   setTheme: (t: TerminalThemeName) => void;
+  setFontFamily: (f: TerminalFontFamily) => void;
+  setKeywordRules: (rules: KeywordRule[]) => void;
   setLanguage: (lang: "en" | "hi") => void;
   setFlagSecure: (v: boolean) => void;
 }
@@ -29,6 +33,12 @@ export const useAppStore = create<AppState>((set) => ({
   snippets: [],
   theme: "amoled",
   fontSize: 12,
+  fontFamily: "monospace",
+  keywordRules: [
+    { id: "err", pattern: "\\b(ERROR|FATAL|CRITICAL|FAIL)\\b", color: "31", enabled: true },
+    { id: "warn", pattern: "\\b(WARN|WARNING)\\b", color: "33", enabled: true },
+    { id: "ok", pattern: "\\b(OK|SUCCESS|READY|CONNECTED)\\b", color: "32", enabled: true },
+  ],
   language: "en",
   flagSecure: false,
   setHosts: (hosts) => set({ hosts }),
@@ -47,6 +57,8 @@ export const useAppStore = create<AppState>((set) => ({
   setSnippets: (snippets) => set({ snippets }),
   setFontSize: (fontSize) => set({ fontSize: Math.max(9, Math.min(24, fontSize)) }),
   setTheme: (theme) => set({ theme }),
+  setFontFamily: (fontFamily) => set({ fontFamily }),
+  setKeywordRules: (keywordRules) => set({ keywordRules }),
   setLanguage: (language) => set({ language }),
   setFlagSecure: (flagSecure) => set({ flagSecure }),
 }));

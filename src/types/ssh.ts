@@ -48,4 +48,6 @@ export interface TerminalSession {
   error?: string;
 }
 
-export type TerminalThemeName = "amoled" | "dracula" | "tokyoNight";
+export type TerminalThemeName = "amoled" | "dracula" | "solarizedDark" | "nord" | "tokyoNight" | "gruvbox" | "oneDark";
+export type TerminalFontFamily = "monospace" | "JetBrains Mono" | "Fira Code";
+export interface KeywordRule { id: string; pattern: string; color: string; enabled: boolean; }

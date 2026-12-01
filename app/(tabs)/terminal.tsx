@@ -2,7 +2,8 @@ import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { useNavigation } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { TerminalWebView } from "@/components/TerminalWebView";
+import { TERMINAL_THEMES, TerminalWebView } from "@/components/TerminalWebView";
+import type { TerminalFontFamily, TerminalThemeName } from "@/types/ssh";
 import { DevOpsSuitePanel } from "@/components/DevOpsSuitePanel";
 import { SshKeyManagerPanel } from "@/components/SshKeyManagerPanel";
 import { LiveMetricsCard } from "@/components/LiveMetricsCard";
@@ -19,12 +20,14 @@ export default function TerminalScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { sessions, activeSessionId, snippets, setActiveSession, removeSession, setSnippets, fontSize, setFontSize, theme } = useAppStore();
+  const { sessions, activeSessionId, snippets, setActiveSession, removeSession, setSnippets, fontSize, setFontSize, theme, setTheme, fontFamily, setFontFamily, keywordRules, setKeywordRules } = useAppStore();
 
   const [streamChunk, setStreamChunk] = useState<Record<string, string>>({});
   const [immersive, setImmersive] = useState(true);
   const [kbOpen, setKbOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [kwInput, setKwInput] = useState("");
   const [toolsTab, setToolsTab] = useState<"sessions" | "snippets" | "devops" | "keys" | "metrics" | "guard">("sessions");
   const [newTitle, setNewTitle] = useState("");
   const [newCmd, setNewCmd] = useState("");
@@ -33,6 +36,9 @@ export default function TerminalScreen() {
 
   useEffect(() => {
     void listSnippets().then(setSnippets);
+    void getSetting("terminal_theme").then((v) => { if (v && v in TERMINAL_THEMES) setTheme(v as TerminalThemeName); });
+    void getSetting("terminal_font_family").then((v) => { if (v === "monospace" || v === "JetBrains Mono" || v === "Fira Code") setFontFamily(v); });
+    void getSetting("terminal_keywords").then((v) => { try { if (v) setKeywordRules(JSON.parse(v)); } catch {} });
     void getSetting("terminal_font_size").then((v) => {
       const n = Number(v);
       if (Number.isFinite(n) && n >= 9 && n <= 22) setFontSize(n);
@@ -103,6 +109,9 @@ export default function TerminalScreen() {
           <Text style={styles.stripMeta}>• {active.status} • {fontSize}sp</Text>
         </View>
         <View style={styles.statusRight}>
+          <Pressable onPress={() => setSearchOpen((v) => !v)} style={styles.stripBtn}>
+            <Text style={styles.stripBtnTxt}>Find</Text>
+          </Pressable>
           <Pressable onPress={() => setToolsOpen(true)} style={styles.stripBtn}>
             <Text style={styles.stripBtnTxt}>Tools</Text>
           </Pressable>
@@ -124,7 +133,11 @@ export default function TerminalScreen() {
           sessionId={active.sessionId}
           incomingData={streamChunk[active.sessionId] ?? null}
           fontSize={fontSize}
+          fontFamily={fontFamily}
           theme={theme}
+          keywordRules={keywordRules}
+          searchOpen={searchOpen}
+          onCloseSearch={() => setSearchOpen(false)}
           onInput={(d) => writeShell(active.sessionId, d)}
           onResize={(c, r) => resizeShell(active.sessionId, c, r)}
           onFontSizeChange={updateFont}
@@ -155,6 +168,62 @@ export default function TerminalScreen() {
               <Button label="Font A+" variant="secondary" onPress={() => updateFont(fontSize + 1)} style={{ flex: 1 }} />
               <Button label={immersive ? "Show Nav" : "Fullscreen"} variant="secondary" onPress={() => setImmersive((v) => !v)} style={{ flex: 1 }} />
             </View>
+            <Text style={{ color: "#94A3B8", fontSize: 11, fontWeight: "700", marginTop: 4 }}>Theme</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {(Object.keys(TERMINAL_THEMES) as TerminalThemeName[]).map((tk) => (
+                <TouchableOpacity
+                  key={tk}
+                  onPress={() => { setTheme(tk); void setSetting("terminal_theme", tk); }}
+                  style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: theme === tk ? "#A855F7" : "#121218", borderWidth: 1, borderColor: "#1E1E24" }}
+                >
+                  <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "700" }}>{TERMINAL_THEMES[tk].label}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            <Text style={{ color: "#94A3B8", fontSize: 11, fontWeight: "700", marginTop: 4 }}>Font Family</Text>
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              {(["monospace", "JetBrains Mono", "Fira Code"] as const).map((ff) => (
+                <TouchableOpacity
+                  key={ff}
+                  onPress={() => { setFontFamily(ff); void setSetting("terminal_font_family", ff); }}
+                  style={{ flex: 1, paddingVertical: 6, borderRadius: 8, backgroundColor: fontFamily === ff ? "#A855F7" : "#121218", borderWidth: 1, borderColor: "#1E1E24", alignItems: "center" }}
+                >
+                  <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "700" }}>{ff === "monospace" ? "System" : ff}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={{ color: "#94A3B8", fontSize: 11, fontWeight: "700", marginTop: 4 }}>Keyword Highlights</Text>
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              <TextInput placeholder="Regex/word (e.g. TIMEOUT)" placeholderTextColor="#64748B" value={kwInput} onChangeText={setKwInput} style={[styles.inp, { flex: 1, marginBottom: 0 }]} autoCapitalize="none" />
+              <TouchableOpacity
+                onPress={() => {
+                  const pat = kwInput.trim();
+                  if (!pat) return;
+                  const next = [...keywordRules, { id: String(Date.now()), pattern: pat, color: "35", enabled: true }];
+                  setKeywordRules(next);
+                  setKwInput("");
+                  void setSetting("terminal_keywords", JSON.stringify(next));
+                }}
+                style={{ paddingHorizontal: 12, justifyContent: "center", borderRadius: 10, backgroundColor: "#A855F7" }}
+              >
+                <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "700" }}>Add</Text>
+              </TouchableOpacity>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {keywordRules.map((kr) => (
+                <TouchableOpacity
+                  key={kr.id}
+                  onPress={() => {
+                    const next = keywordRules.filter((x) => x.id !== kr.id);
+                    setKeywordRules(next);
+                    void setSetting("terminal_keywords", JSON.stringify(next));
+                  }}
+                  style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: "#121218", borderWidth: 1, borderColor: "#1E1E24" }}
+                >
+                  <Text style={{ color: "#E2E8F0", fontSize: 10, fontFamily: "monospace" }}>{kr.pattern} ✕</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
             {sessions.map((s) => (
               <View key={s.sessionId} style={[styles.sessRow, { borderColor: s.sessionId === active.sessionId ? "#A855F7" : "#1E1E24" }]}>
                 <TouchableOpacity style={{ flex: 1 }} onPress={() => { setActiveSession(s.sessionId); setToolsOpen(false); }}>
