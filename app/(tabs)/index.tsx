@@ -5,6 +5,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { deleteHost, listHosts, upsertHost } from "@/services/database";
 import { SecureStorage } from "@/services/secureStorage";
 import { connectHost, generateKeyPair, startShell } from "@/services/sshService";
+import { startKeepAliveService } from "@/services/opsManagerService";
 import { useAppStore } from "@/store/useAppStore";
 import { Button, Card, CenteredContainer, Chip, EmptyState, ResponsiveRow, Sheet } from "@/components/ui";
 import { useResponsive } from "@/responsive";
@@ -120,6 +121,7 @@ export default function HostsScreen() {
       );
       await startShell(sessionId, 80, 24);
       updateSession(sessionId, { status: "connected" });
+      startKeepAliveService(item.label);
     } catch (e: any) {
       updateSession(sessionId, { status: "error", error: e?.message || "Connection failed" });
     }

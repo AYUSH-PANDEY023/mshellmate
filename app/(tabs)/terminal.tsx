@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { TerminalWebView } from "@/components/TerminalWebView";
 import { disconnectSession, resizeShell, sshEmitter, writeShell } from "@/services/sshService";
+import { stopKeepAliveService } from "@/services/opsManagerService";
 import { listSnippets, saveSnippet } from "@/services/database";
 import { useAppStore } from "@/store/useAppStore";
 import { Button, Sheet } from "@/components/ui";
@@ -43,7 +44,7 @@ export default function TerminalScreen() {
               <TouchableOpacity onPress={() => setActiveSession(s.sessionId)}>
                 <Text style={styles.tabText}>{s.label}</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={async () => { await disconnectSession(s.sessionId); removeSession(s.sessionId); }}>
+              <TouchableOpacity onPress={async () => { await disconnectSession(s.sessionId); removeSession(s.sessionId); if (sessions.length <= 1) stopKeepAliveService(); }}>
                 <Text style={styles.closeText}> ✕</Text>
               </TouchableOpacity>
             </View>

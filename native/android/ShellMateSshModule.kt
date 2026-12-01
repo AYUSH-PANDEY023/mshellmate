@@ -135,8 +135,9 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
 
                 val session = jsch.getSession(username, targetHost, targetPort)
                 if (!password.isNullOrEmpty()) session.setPassword(password)
-                session.serverAliveInterval = keepAliveMs
-                session.serverAliveCountMax = 3
+                session.serverAliveInterval = 10000
+                session.serverAliveCountMax = 12
+                session.setConfig("TCPKeepAlive", "yes")
                 session.setConfig(Properties().apply {
                     put("StrictHostKeyChecking", "no")
                     put("PreferredAuthentications", "publickey,keyboard-interactive,password")
@@ -237,6 +238,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
         executor.execute {
             try {
                 val session = sessions[sessionId] ?: throw IllegalStateException("Session not connected")
+                if (!session.isConnected) { try { session.connect(10000) } catch (_: Throwable) {} }
                 val channel = session.openChannel("exec") as ChannelExec
                 channel.setCommand(command)
                 val stdout = channel.inputStream
