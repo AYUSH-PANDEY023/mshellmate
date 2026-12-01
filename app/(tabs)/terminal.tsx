@@ -1,23 +1,44 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { useNavigation } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { TerminalWebView } from "@/components/TerminalWebView";
+import { DevOpsSuitePanel } from "@/components/DevOpsSuitePanel";
 import { disconnectSession, resizeShell, sshEmitter, writeShell } from "@/services/sshService";
 import { stopKeepAliveService } from "@/services/opsManagerService";
-import { listSnippets, saveSnippet } from "@/services/database";
+import { getSetting, listSnippets, saveSnippet, setSetting } from "@/services/database";
 import { useAppStore } from "@/store/useAppStore";
 import { Button, Sheet } from "@/components/ui";
 import { useTheme } from "@/theme";
 
 export default function TerminalScreen() {
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const { sessions, activeSessionId, snippets, setActiveSession, removeSession, setSnippets, fontSize, setFontSize, theme } = useAppStore();
+
   const [streamChunk, setStreamChunk] = useState<Record<string, string>>({});
-  const [snipOpen, setSnipOpen] = useState(false);
+  const [immersive, setImmersive] = useState(true);
+  const [kbOpen, setKbOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsTab, setToolsTab] = useState<"sessions" | "snippets" | "devops">("sessions");
   const [newTitle, setNewTitle] = useState("");
   const [newCmd, setNewCmd] = useState("");
 
+  const active = sessions.find((s) => s.sessionId === activeSessionId) ?? null;
+
   useEffect(() => {
     void listSnippets().then(setSnippets);
+    void getSetting("terminal_font_size").then((v) => {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 9 && n <= 22) setFontSize(n);
+    });
+    const s1 = Keyboard.addListener("keyboardDidShow", () => setKbOpen(true));
+    const s2 = Keyboard.addListener("keyboardDidHide", () => setKbOpen(false));
+    return () => { s1.remove(); s2.remove(); };
+  }, []);
+
+  useEffect(() => {
     if (!sshEmitter) return;
     const sub = sshEmitter.addListener("ShellMate:Data", (ev: { sessionId: string; data: string }) => {
       setStreamChunk((prev) => ({ ...prev, [ev.sessionId]: ev.data }));
@@ -25,36 +46,66 @@ export default function TerminalScreen() {
     return () => sub.remove();
   }, []);
 
-  const active = sessions.find((s) => s.sessionId === activeSessionId) ?? null;
+  // Hide app header & bottom tab bar while terminal is active & immersive
+  useEffect(() => {
+    const hideChrome = Boolean(active && immersive);
+    navigation.setOptions({
+      headerShown: !hideChrome,
+      tabBarStyle: hideChrome
+        ? { display: "none" }
+        : { backgroundColor: colors.bgSurface, borderTopColor: colors.borderSubtle, height: 62, paddingBottom: 8, paddingTop: 6 },
+    });
+    return () => {
+      navigation.setOptions({
+        headerShown: true,
+        tabBarStyle: { backgroundColor: colors.bgSurface, borderTopColor: colors.borderSubtle, height: 62, paddingBottom: 8, paddingTop: 6 },
+      });
+    };
+  }, [active?.sessionId, immersive, colors.bgSurface, colors.borderSubtle, navigation]);
+
+  const updateFont = (next: number) => {
+    const clamped = Math.max(9, Math.min(22, next));
+    setFontSize(clamped);
+    void setSetting("terminal_font_size", String(clamped));
+  };
 
   if (!active) {
     return (
       <View style={[styles.emptyWrap, { backgroundColor: colors.bgCanvas }]}>
-        <Text style={styles.emptyText}>No active SSH session. Connect to a host from the Hosts tab.</Text>
+        <Text style={{ color: colors.textSecondary, textAlign: "center" }}>
+          No active SSH session. Connect to a host from the Hosts tab.
+        </Text>
       </View>
     );
   }
 
   return (
-    <View style={[styles.root, { backgroundColor: colors.bgCanvas }]}>
-      <View style={[styles.tabBar, { backgroundColor: colors.bgSurface, borderBottomColor: colors.borderSubtle }]}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          {sessions.map((s) => (
-            <View key={s.sessionId} style={[styles.tab, { backgroundColor: s.sessionId === active.sessionId ? colors.accentPrimary : colors.bgElevated }]}>
-              <TouchableOpacity onPress={() => setActiveSession(s.sessionId)}>
-                <Text style={styles.tabText}>{s.label}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={async () => { await disconnectSession(s.sessionId); removeSession(s.sessionId); if (sessions.length <= 1) stopKeepAliveService(); }}>
-                <Text style={styles.closeText}> ✕</Text>
-              </TouchableOpacity>
-            </View>
-          ))}
-        </ScrollView>
-        <TouchableOpacity onPress={() => setSnipOpen(true)} style={[styles.zoomBtn, { backgroundColor: colors.bgElevated }]}>
-          <Text style={styles.zoomText}>Snippets</Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={() => setFontSize(fontSize - 1)} style={[styles.zoomBtn, { backgroundColor: colors.bgElevated }]}><Text style={styles.zoomText}>A-</Text></TouchableOpacity>
-        <TouchableOpacity onPress={() => setFontSize(fontSize + 1)} style={[styles.zoomBtn, { backgroundColor: colors.bgElevated }]}><Text style={styles.zoomText}>A+</Text></TouchableOpacity>
+    <KeyboardAvoidingView
+      style={[
+        styles.root,
+        {
+          backgroundColor: "#000000",
+          paddingTop: immersive ? insets.top : 0,
+          paddingBottom: kbOpen ? 0 : immersive ? insets.bottom : 0,
+        },
+      ]}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
+      {/* Ultra-slim 22dp status strip */}
+      <View style={styles.statusStrip}>
+        <View style={styles.statusLeft}>
+          <View style={[styles.dot, { backgroundColor: active.status === "connected" ? "#22C55E" : active.status === "error" ? "#EF4444" : "#F59E0B" }]} />
+          <Text numberOfLines={1} style={styles.stripTxt}>{active.label}</Text>
+          <Text style={styles.stripMeta}>• {active.status} • {fontSize}sp</Text>
+        </View>
+        <View style={styles.statusRight}>
+          <Pressable onPress={() => setToolsOpen(true)} style={styles.stripBtn}>
+            <Text style={styles.stripBtnTxt}>Tools</Text>
+          </Pressable>
+          <Pressable onPress={() => setImmersive((v) => !v)} style={styles.stripBtn}>
+            <Text style={styles.stripBtnTxt}>{immersive ? "Nav" : "Full"}</Text>
+          </Pressable>
+        </View>
       </View>
 
       {active.error ? <Text style={styles.errBanner}>{active.error}</Text> : null}
@@ -62,7 +113,7 @@ export default function TerminalScreen() {
       {active.status === "connecting" ? (
         <View style={styles.emptyWrap}>
           <ActivityIndicator size="large" color={colors.accentPrimary} />
-          <Text style={[styles.emptyText, { marginTop: 12 }]}>Connecting to {active.label}...</Text>
+          <Text style={{ color: colors.textSecondary, marginTop: 10 }}>Connecting to {active.label}...</Text>
         </View>
       ) : (
         <TerminalWebView
@@ -72,43 +123,99 @@ export default function TerminalScreen() {
           theme={theme}
           onInput={(d) => writeShell(active.sessionId, d)}
           onResize={(c, r) => resizeShell(active.sessionId, c, r)}
+          onFontSizeChange={updateFont}
         />
       )}
 
-      <Sheet visible={snipOpen} title="Command Snippets" onClose={() => setSnipOpen(false)}>
-        <TextInput placeholder="Snippet title (e.g. Restart Bot)" placeholderTextColor={colors.textSecondary} value={newTitle} onChangeText={setNewTitle} style={[styles.inp, { backgroundColor: colors.bgElevated, color: colors.textPrimary, borderColor: colors.borderSubtle }]} />
-        <TextInput placeholder="Command (e.g. pm2 restart seraphine)" placeholderTextColor={colors.textSecondary} value={newCmd} onChangeText={setNewCmd} style={[styles.inp, { backgroundColor: colors.bgElevated, color: colors.textPrimary, borderColor: colors.borderSubtle }]} autoCapitalize="none" />
-        <Button label="Save Snippet" onPress={async () => {
-          if (!newTitle.trim() || !newCmd.trim()) return;
-          await saveSnippet({ id: `sn_${Date.now()}`, title: newTitle.trim(), command: newCmd.trim(), category: "Custom" });
-          setNewTitle(""); setNewCmd("");
-          setSnippets(await listSnippets());
-        }} style={{ marginBottom: 12 }} />
-        {snippets.map((sn) => (
-          <TouchableOpacity key={sn.id} style={[styles.snipCard, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle }]} onPress={() => {
-            writeShell(active.sessionId, sn.command + "\n");
-            setSnipOpen(false);
-          }}>
-            <Text style={{ color: colors.textPrimary, fontWeight: "700", fontSize: 13 }}>{sn.title}</Text>
-            <Text style={{ color: colors.textSecondary, fontFamily: "monospace", fontSize: 11, marginTop: 2 }}>{sn.command}</Text>
-          </TouchableOpacity>
-        ))}
+      {/* Single Tools Bottom Sheet (Sessions, Snippets, Pro DevOps, Font) */}
+      <Sheet visible={toolsOpen} title="Terminal Tools" onClose={() => setToolsOpen(false)}>
+        <View style={styles.sheetTabs}>
+          {(["sessions", "snippets", "devops"] as const).map((t) => (
+            <TouchableOpacity key={t} style={[styles.sheetTab, toolsTab === t && styles.sheetTabAct]} onPress={() => setToolsTab(t)}>
+              <Text style={styles.sheetTabTxt}>{t === "sessions" ? "Sessions & View" : t === "snippets" ? "Snippets" : "Pro Tools"}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {toolsTab === "sessions" ? (
+          <View style={{ gap: 8 }}>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <Button label="Font A-" variant="secondary" onPress={() => updateFont(fontSize - 1)} style={{ flex: 1 }} />
+              <Button label="Font A+" variant="secondary" onPress={() => updateFont(fontSize + 1)} style={{ flex: 1 }} />
+              <Button label={immersive ? "Show Nav" : "Fullscreen"} variant="secondary" onPress={() => setImmersive((v) => !v)} style={{ flex: 1 }} />
+            </View>
+            {sessions.map((s) => (
+              <View key={s.sessionId} style={[styles.sessRow, { borderColor: s.sessionId === active.sessionId ? "#A855F7" : "#1E1E24" }]}>
+                <TouchableOpacity style={{ flex: 1 }} onPress={() => { setActiveSession(s.sessionId); setToolsOpen(false); }}>
+                  <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>{s.label}</Text>
+                  <Text style={{ color: "#8A8F98", fontSize: 11 }}>{s.status}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={async () => {
+                  await disconnectSession(s.sessionId);
+                  removeSession(s.sessionId);
+                  if (sessions.length <= 1) stopKeepAliveService();
+                }}>
+                  <Text style={{ color: "#EF4444", fontWeight: "700", paddingHorizontal: 8 }}>Close</Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {toolsTab === "snippets" ? (
+          <View>
+            <TextInput placeholder="Snippet title" placeholderTextColor="#64748B" value={newTitle} onChangeText={setNewTitle} style={styles.inp} />
+            <TextInput placeholder="Command (e.g. pm2 restart seraphine)" placeholderTextColor="#64748B" value={newCmd} onChangeText={setNewCmd} style={styles.inp} autoCapitalize="none" />
+            <Button label="Save Snippet" onPress={async () => {
+              if (!newTitle.trim() || !newCmd.trim()) return;
+              await saveSnippet({ id: `sn_${Date.now()}`, title: newTitle.trim(), command: newCmd.trim(), category: "Custom" });
+              setNewTitle(""); setNewCmd("");
+              setSnippets(await listSnippets());
+            }} style={{ marginBottom: 10 }} />
+            {snippets.map((sn) => (
+              <TouchableOpacity key={sn.id} style={styles.sessRow} onPress={() => { writeShell(active.sessionId, sn.command + "\n"); setToolsOpen(false); }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>{sn.title}</Text>
+                  <Text style={{ color: "#8A8F98", fontFamily: "monospace", fontSize: 11 }}>{sn.command}</Text>
+                </View>
+                <Text style={{ color: "#A855F7", fontWeight: "700", fontSize: 12 }}>Run</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : null}
+
+        {toolsTab === "devops" ? (
+          <View style={{ minHeight: 360 }}>
+            <DevOpsSuitePanel
+              sessionId={active.status === "connected" ? active.sessionId : null}
+              onExplainWithGemini={(txt) => {
+                setToolsOpen(false);
+                writeShell(active.sessionId, `# Copied error for Gemini (${txt.length} chars)\n`);
+              }}
+            />
+          </View>
+        ) : null}
       </Sheet>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
   emptyWrap: { flex: 1, justifyContent: "center", alignItems: "center", padding: 24 },
-  emptyText: { color: "#8A8F98", textAlign: "center" },
-  tabBar: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingVertical: 6, borderBottomWidth: 1 },
-  tab: { flexDirection: "row", alignItems: "center", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, marginRight: 6 },
-  tabText: { color: "#FFF", fontSize: 12, fontWeight: "700" },
-  closeText: { color: "#FCA5A5", fontSize: 12, fontWeight: "700", marginLeft: 4 },
-  zoomBtn: { paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6, marginLeft: 4 },
-  zoomText: { color: "#E2E8F0", fontSize: 11, fontWeight: "700" },
-  errBanner: { backgroundColor: "#7F1D1D", color: "#FECACA", padding: 8, fontSize: 12 },
-  inp: { borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 8 },
-  snipCard: { borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 8 },
+  statusStrip: { height: 22, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 8, backgroundColor: "#050507", borderBottomWidth: 1, borderBottomColor: "#14141A" },
+  statusLeft: { flexDirection: "row", alignItems: "center", flex: 1, gap: 6 },
+  statusRight: { flexDirection: "row", alignItems: "center", gap: 6 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  stripTxt: { color: "#E2E8F0", fontSize: 11, fontWeight: "700", maxWidth: 140 },
+  stripMeta: { color: "#64748B", fontSize: 10, fontFamily: "monospace" },
+  stripBtn: { paddingHorizontal: 7, paddingVertical: 1, borderRadius: 4, backgroundColor: "#121218", borderWidth: 1, borderColor: "#1E1E24" },
+  stripBtnTxt: { color: "#C084FC", fontSize: 10, fontWeight: "700" },
+  errBanner: { backgroundColor: "#7F1D1D", color: "#FECACA", padding: 6, fontSize: 11 },
+  sheetTabs: { flexDirection: "row", gap: 6, marginBottom: 12 },
+  sheetTab: { flex: 1, paddingVertical: 8, borderRadius: 8, backgroundColor: "#121218", borderWidth: 1, borderColor: "#1E1E24", alignItems: "center" },
+  sheetTabAct: { backgroundColor: "#A855F7", borderColor: "#A855F7" },
+  sheetTabTxt: { color: "#FFF", fontSize: 11, fontWeight: "700" },
+  sessRow: { flexDirection: "row", alignItems: "center", backgroundColor: "#121218", borderWidth: 1, borderColor: "#1E1E24", borderRadius: 10, padding: 10, marginBottom: 8 },
+  inp: { backgroundColor: "#121218", color: "#FFF", borderWidth: 1, borderColor: "#1E1E24", borderRadius: 10, padding: 10, marginBottom: 8 },
 });

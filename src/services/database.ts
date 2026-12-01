@@ -129,3 +129,16 @@ export async function saveSnippet(s: SnippetItem): Promise<void> {
     s.category,
   ]);
 }
+
+export async function getSetting(key: string): Promise<string | null> {
+  const db = await getDb();
+  await db.execAsync("CREATE TABLE IF NOT EXISTS kv_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);");
+  const row = await db.getFirstAsync<{ v: string }>("SELECT v FROM kv_settings WHERE k = ?", [key]);
+  return row ? row.v : null;
+}
+
+export async function setSetting(key: string, value: string): Promise<void> {
+  const db = await getDb();
+  await db.execAsync("CREATE TABLE IF NOT EXISTS kv_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);");
+  await db.runAsync("INSERT OR REPLACE INTO kv_settings (k, v) VALUES (?, ?)", [key, value]);
+}

@@ -13,6 +13,7 @@
     },
     "android": {
       "package": "com.ayushpandey.shellmate",
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#F4F7FA"

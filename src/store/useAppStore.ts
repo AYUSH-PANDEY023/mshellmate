@@ -28,7 +28,7 @@ export const useAppStore = create<AppState>((set) => ({
   activeSessionId: null,
   snippets: [],
   theme: "amoled",
-  fontSize: 13,
+  fontSize: 12,
   language: "en",
   flagSecure: false,
   setHosts: (hosts) => set({ hosts }),

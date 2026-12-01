@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef } from "react";
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Keyboard, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import type { TerminalThemeName } from "@/types/ssh";
 
@@ -10,27 +10,29 @@ interface Props {
   theme: TerminalThemeName;
   onInput: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
+  onFontSizeChange: (size: number) => void;
 }
 
-const THEMES: Record<TerminalThemeName, Record<string, string>> = {
+const THEMES: Record<TerminalThemeName, { background: string; foreground: string; cursor: string }> = {
   amoled: { background: "#000000", foreground: "#F8FAFC", cursor: "#A855F7" },
-  dracula: { background: "#282A36", foreground: "#F8F8F2", cursor: "#FF79C6" },
-  tokyoNight: { background: "#1A1B26", foreground: "#C0CAF5", cursor: "#7AA2F7" },
+  dracula: { background: "#0B0B0F", foreground: "#F8F8F2", cursor: "#F472B6" },
+  tokyoNight: { background: "#050507", foreground: "#E2E8F0", cursor: "#A855F7" },
 };
 
 const EXTRA_KEYS = [
-  { label: "ESC", seq: "\x1b" },
-  { label: "TAB", seq: "\t" },
-  { label: "CTRL-C", seq: "\x03" },
-  { label: "CTRL-D", seq: "\x04" },
-  { label: "↑", seq: "\x1b[A" },
-  { label: "↓", seq: "\x1b[B" },
+  { label: "Esc", seq: "\x1b" },
+  { label: "Tab", seq: "\t" },
+  { label: "Ctrl", seq: "__CTRL__" },
+  { label: "Alt", seq: "__ALT__" },
   { label: "←", seq: "\x1b[D" },
+  { label: "↓", seq: "\x1b[B" },
+  { label: "↑", seq: "\x1b[A" },
   { label: "→", seq: "\x1b[C" },
   { label: "|", seq: "|" },
   { label: "~", seq: "~" },
   { label: "/", seq: "/" },
-];
+  { label: "-", seq: "-" },
+] as const;
 
 export const TerminalWebView: React.FC<Props> = ({
   incomingData,
@@ -38,37 +40,84 @@ export const TerminalWebView: React.FC<Props> = ({
   theme,
   onInput,
   onResize,
+  onFontSizeChange,
 }) => {
   const webRef = useRef<WebView>(null);
+  const [kbOpen, setKbOpen] = useState(false);
+  const [ctrlOn, setCtrlOn] = useState(false);
+  const [altOn, setAltOn] = useState(false);
+
+  useEffect(() => {
+    const s1 = Keyboard.addListener("keyboardDidShow", () => setKbOpen(true));
+    const s2 = Keyboard.addListener("keyboardDidHide", () => setKbOpen(false));
+    return () => { s1.remove(); s2.remove(); };
+  }, []);
 
   const html = useMemo(() => {
-    const t = JSON.stringify(THEMES[theme]);
+    const palette = THEMES[theme];
+    const t = JSON.stringify(palette);
     return `<!DOCTYPE html>
 <html>
 <head>
   <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
-  <style>html,body,#term{margin:0;padding:0;width:100%;height:100%;background:${THEMES[theme].background};overflow:hidden;}</style>
+  <style>
+    html,body,#term{margin:0;padding:0;width:100%;height:100%;background:${palette.background};overflow:hidden;touch-action:none;}
+    .xterm{padding:2px 4px;}
+  </style>
 </head>
 <body>
   <div id="term"></div>
   <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
   <script>
-    const term = new Terminal({ cursorBlink: true, fontSize: ${fontSize}, scrollback: 5000, theme: ${t} });
+    const el = document.getElementById('term');
+    const term = new Terminal({ cursorBlink: true, fontSize: ${fontSize}, fontFamily: 'monospace', scrollback: 5000, theme: ${t} });
     const fitAddon = new FitAddon.FitAddon();
     term.loadAddon(fitAddon);
-    term.open(document.getElementById('term'));
-    fitAddon.fit();
+    term.open(el);
     const post = (obj) => window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify(obj));
-    post({ type: 'resize', cols: term.cols, rows: term.rows });
+    const doFit = () => {
+      try {
+        fitAddon.fit();
+        if (term.cols > 0 && term.rows > 0) post({ type: 'resize', cols: term.cols, rows: term.rows });
+      } catch (e) {}
+    };
+    doFit();
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => requestAnimationFrame(doFit)).observe(el);
+    }
+    window.addEventListener('resize', doFit);
     term.onData((data) => post({ type: 'input', data }));
-    window.addEventListener('resize', () => {
-      fitAddon.fit();
-      post({ type: 'resize', cols: term.cols, rows: term.rows });
-    });
+
+    // Pinch-to-zoom font size
+    let pinchStartDist = 0;
+    let pinchStartFont = ${fontSize};
+    el.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 2) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        pinchStartDist = Math.hypot(dx, dy);
+        pinchStartFont = term.options.fontSize || 12;
+      }
+    }, { passive: true });
+    el.addEventListener('touchmove', (e) => {
+      if (e.touches.length === 2 && pinchStartDist > 0) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const dist = Math.hypot(dx, dy);
+        const next = Math.max(9, Math.min(22, Math.round(pinchStartFont * (dist / pinchStartDist))));
+        if (next !== term.options.fontSize) {
+          term.options.fontSize = next;
+          doFit();
+          post({ type: 'fontSize', size: next });
+        }
+      }
+    }, { passive: true });
+    el.addEventListener('touchend', () => { pinchStartDist = 0; }, { passive: true });
+
     window.__writeTerm = (d) => term.write(d);
-    window.__setFontSize = (fs) => { term.options.fontSize = fs; fitAddon.fit(); post({ type: 'resize', cols: term.cols, rows: term.rows }); };
+    window.__setFontSize = (fs) => { term.options.fontSize = fs; doFit(); };
   </script>
 </body>
 </html>`;
@@ -84,11 +133,25 @@ export const TerminalWebView: React.FC<Props> = ({
     webRef.current?.injectJavaScript(`window.__setFontSize(${fontSize}); true;`);
   }, [fontSize]);
 
+  const sendWithModifiers = (raw: string) => {
+    let out = raw;
+    if (ctrlOn && raw.length === 1) {
+      const code = raw.toUpperCase().charCodeAt(0) - 64;
+      if (code >= 1 && code <= 26) out = String.fromCharCode(code);
+      setCtrlOn(false);
+    } else if (altOn) {
+      out = "\x1b" + raw;
+      setAltOn(false);
+    }
+    onInput(out);
+  };
+
   const handleMessage = (e: WebViewMessageEvent) => {
     try {
-      const msg = JSON.parse(e.nativeEvent.data);
-      if (msg.type === "input") onInput(msg.data);
-      else if (msg.type === "resize") onResize(msg.cols, msg.rows);
+      const msg = JSON.parse(e.nativeEvent.data) as { type?: string; data?: string; cols?: number; rows?: number; size?: number };
+      if (msg.type === "input" && typeof msg.data === "string") sendWithModifiers(msg.data);
+      else if (msg.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") onResize(msg.cols, msg.rows);
+      else if (msg.type === "fontSize" && typeof msg.size === "number") onFontSizeChange(msg.size);
     } catch {}
   };
 
@@ -102,13 +165,26 @@ export const TerminalWebView: React.FC<Props> = ({
         originWhitelist={["*"]}
         keyboardDisplayRequiresUserAction={false}
       />
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.extraBar}>
-        {EXTRA_KEYS.map((k) => (
-          <TouchableOpacity key={k.label} style={styles.keyBtn} onPress={() => onInput(k.seq)}>
-            <Text style={styles.keyText}>{k.label}</Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
+      {kbOpen ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" style={styles.extraBar} contentContainerStyle={styles.extraContent}>
+          {EXTRA_KEYS.map((k) => {
+            const active = (k.seq === "__CTRL__" && ctrlOn) || (k.seq === "__ALT__" && altOn);
+            return (
+              <TouchableOpacity
+                key={k.label}
+                style={[styles.keyBtn, active && styles.keyActive]}
+                onPress={() => {
+                  if (k.seq === "__CTRL__") setCtrlOn((v) => !v);
+                  else if (k.seq === "__ALT__") setAltOn((v) => !v);
+                  else sendWithModifiers(k.seq);
+                }}
+              >
+                <Text style={styles.keyText}>{k.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      ) : null}
     </View>
   );
 };
@@ -116,7 +192,9 @@ export const TerminalWebView: React.FC<Props> = ({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000" },
   webview: { flex: 1, backgroundColor: "transparent" },
-  extraBar: { maxHeight: 44, backgroundColor: "#0F172A", borderTopWidth: 1, borderTopColor: "#1E293B", paddingHorizontal: 6 },
-  keyBtn: { justifyContent: "center", alignItems: "center", paddingHorizontal: 12, marginVertical: 5, marginHorizontal: 3, backgroundColor: "#1E293B", borderRadius: 6 },
-  keyText: { color: "#E2E8F0", fontSize: 12, fontWeight: "700" },
+  extraBar: { height: 36, maxHeight: 36, backgroundColor: "#0B0B0F", borderTopWidth: 1, borderTopColor: "#1E1E24" },
+  extraContent: { alignItems: "center", paddingHorizontal: 4 },
+  keyBtn: { height: 28, minWidth: 34, justifyContent: "center", alignItems: "center", paddingHorizontal: 9, marginHorizontal: 2, backgroundColor: "#121218", borderRadius: 6, borderWidth: 1, borderColor: "#1E1E24" },
+  keyActive: { backgroundColor: "#A855F7", borderColor: "#A855F7" },
+  keyText: { color: "#F8FAFC", fontSize: 11, fontWeight: "700", fontFamily: "monospace" },
 });
