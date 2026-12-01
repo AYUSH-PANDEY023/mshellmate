@@ -142,3 +142,8 @@ export async function setSetting(key: string, value: string): Promise<void> {
   await db.execAsync("CREATE TABLE IF NOT EXISTS kv_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);");
   await db.runAsync("INSERT OR REPLACE INTO kv_settings (k, v) VALUES (?, ?)", [key, value]);
 }
+
+export async function clearCommandHistory(): Promise<void> {
+  const db = await getDb();
+  await db.runAsync("DELETE FROM kv_settings WHERE key LIKE 'cmd_hist_%'");
+}

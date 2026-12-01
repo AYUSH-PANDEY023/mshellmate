@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
-import { useNavigation } from "expo-router";
+import { useNavigation, useRouter } from "expo-router";
+import { useSettingsStore } from "@/store/useSettingsStore";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { TERMINAL_THEMES, TerminalWebView } from "@/components/TerminalWebView";
 import type { TerminalFontFamily, TerminalThemeName } from "@/types/ssh";
@@ -18,6 +19,8 @@ import { useTheme } from "@/theme";
 
 export default function TerminalScreen() {
   const navigation = useNavigation();
+  const router = useRouter();
+  const { settings, hydrate: hydrateSettings } = useSettingsStore();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const { sessions, activeSessionId, snippets, setActiveSession, removeSession, setSnippets, fontSize, setFontSize, theme, setTheme, fontFamily, setFontFamily, keywordRules, setKeywordRules } = useAppStore();
@@ -36,6 +39,7 @@ export default function TerminalScreen() {
 
   useEffect(() => {
     void listSnippets().then(setSnippets);
+    void hydrateSettings();
     void getSetting("terminal_theme").then((v) => { if (v && v in TERMINAL_THEMES) setTheme(v as TerminalThemeName); });
     void getSetting("terminal_font_family").then((v) => { if (v === "monospace" || v === "JetBrains Mono" || v === "Fira Code") setFontFamily(v); });
     void getSetting("terminal_keywords").then((v) => { try { if (v) setKeywordRules(JSON.parse(v)); } catch {} });
@@ -112,6 +116,7 @@ export default function TerminalScreen() {
           <Pressable onPress={() => setSearchOpen((v) => !v)} style={styles.stripBtn}>
             <Text style={styles.stripBtnTxt}>Find</Text>
           </Pressable>
+          <Pressable onPress={() => router.push("/settings")} style={styles.stripBtn}><Text style={styles.stripBtnTxt}>Settings</Text></Pressable>
           <Pressable onPress={() => setToolsOpen(true)} style={styles.stripBtn}>
             <Text style={styles.stripBtnTxt}>Tools</Text>
           </Pressable>
