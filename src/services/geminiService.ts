@@ -70,7 +70,7 @@ export async function askGemini(params: {
   const apiKey = await SecureStorage.getSecret(SecureStorage.geminiApiKey());
   if (!apiKey) throw new Error("Gemini API key not set. Add it in the AI & Ops settings.");
 
-  const safeCtx = params.redact ? redactSecrets(params.systemContext) : params.systemContext;
+  const safeCtx = redactSecrets(params.systemContext);
   const fullPrompt = `${safeCtx}\n\nUser Request:\n${params.prompt}`;
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${params.model}:generateContent?key=${encodeURIComponent(apiKey)}`;

@@ -99,7 +99,7 @@ export function resizeShell(sessionId: string, cols: number, rows: number): void
   ShellMateSsh?.resize(sessionId, cols, rows);
 }
 
-export async function execCommand(sessionId: string, cmd: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+export async function execCommand(sessionId: string, cmd: string, timeoutMs = 15000): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return ShellMateSsh.exec(sessionId, cmd);
 }
 

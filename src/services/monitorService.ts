@@ -1,3 +1,4 @@
+import { shQuote } from "./sftpService";
 import { execCommand } from "./sshService";
 import {
   parseCpuStat, parseCwd, parseDf, parseLoadavg, parseMeminfo, parseNetDev, parsePm2Json, parsePs,
@@ -47,6 +48,12 @@ export async function fetchSnapshot(sessionId: string): Promise<Snapshot> {
   };
 }
 
+function assertSafeInt(n: number, label: string): number {
+  const v = Math.floor(n);
+  if (!Number.isFinite(n) || v < 0) throw new Error(`Invalid ${label}`);
+  return v;
+}
+
 // finds pm2 even when it lives under nvm (non-interactive SSH has a minimal PATH)
 const PM2_PRE =
   'PM2=$(command -v pm2 || ls -d "$HOME"/.nvm/versions/node/*/bin/pm2 2>/dev/null | tail -n 1); ' +
@@ -62,17 +69,25 @@ export async function fetchPm2(sessionId: string): Promise<{ installed: boolean;
 
 export async function pm2Action(sessionId: string, action: "restart" | "stop" | "start", id: number) {
   if (!Number.isInteger(id) || id < 0) throw new Error("Invalid PM2 id");
-  return execCommand(sessionId, PM2_PRE + `pm2 ${action} ${id} 2>&1 | tail -n 5`);
+  const safeId = assertSafeInt(id, "pm2 id");
+  if (!["restart", "stop", "start"].includes(action)) throw new Error("Invalid PM2 action");
+  return execCommand(sessionId, PM2_PRE + `pm2 ${action} ${shQuote(String(safeId))} 2>&1 | tail -n 5`);
 }
 
 export async function pm2Logs(sessionId: string, id: number, lines = 60): Promise<string> {
   if (!Number.isInteger(id) || id < 0) throw new Error("Invalid PM2 id");
-  const res = await execCommand(sessionId, PM2_PRE + `pm2 logs ${id} --nostream --lines ${lines} --raw 2>&1 | tail -n ${lines * 2}`);
+  const safeId = assertSafeInt(id, "pm2 id");
+  const safeLines = Math.max(1, Math.min(2000, assertSafeInt(lines, "lines")));
+  const res = await execCommand(sessionId, PM2_PRE + `pm2 logs ${shQuote(String(safeId))} --nostream --lines ${safeLines} --raw 2>&1 | tail -n ${safeLines * 2}`);
   return stripAnsi(res.stdout || res.stderr || "(no logs)");
 }
 
 export async function killProcess(sessionId: string, pid: number, force: boolean) {
   if (!Number.isInteger(pid) || pid <= 1) throw new Error("Invalid PID");
   const sig = force ? 9 : 15;
-  return execCommand(sessionId, `kill -${sig} ${pid} 2>&1 || sudo -n kill -${sig} ${pid} 2>&1`);
+  const safePid = assertSafeInt(pid, "pid");
+  if (safePid <= 0) throw new Error("Invalid pid");
+  const safeSig = String(sig).toUpperCase();
+  if (!/^(TERM|KILL|INT|HUP|9|15)$/.test(safeSig)) throw new Error("Invalid signal");
+  return execCommand(sessionId, `kill -${safeSig} ${shQuote(String(safePid))} 2>&1 || sudo -n kill -${safeSig} ${shQuote(String(safePid))} 2>&1`);
 }

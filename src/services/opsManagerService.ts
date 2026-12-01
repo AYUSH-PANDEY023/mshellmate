@@ -20,9 +20,11 @@ export async function dockerList(sessionId: string): Promise<string> {
   return res.stdout || res.stderr;
 }
 export async function tailRemoteLog(sessionId: string, logPath: string, lines = 80, grepFilter = ""): Promise<string> {
-  const filter = grepFilter.trim() ? ` | grep -i ${shQuote(grepFilter.trim())}` : "";
-  const res = await execCommand(sessionId, `tail -n ${lines} ${shQuote(logPath)} 2>&1${filter}`);
-  return res.stdout || res.stderr;
+  const safeLines = Math.max(1, Math.min(5000, Math.floor(Number(lines) || 80)));
+  const cleanFilter = grepFilter.trim();
+  const filterPipe = cleanFilter ? ` | grep -iF -- ${shQuote(cleanFilter)}` : "";
+  const res = await execCommand(sessionId, `tail -n ${safeLines} ${shQuote(logPath)} 2>&1${filterPipe}`);
+  return res.stdout || res.stderr || "(no log output)";
 }
 export async function multiExecBroadcast(sessionIds: string[], command: string): Promise<Array<{ sessionId: string; output: string; exitCode: number }>> {
   return Promise.all(

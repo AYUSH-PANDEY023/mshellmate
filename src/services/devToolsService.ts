@@ -46,8 +46,9 @@ export function isWriteSql(sql: string): boolean {
 export const sqliteTables = (sid: string, dbPath: string) => safeExec(sid, `sqlite3 ${shQuote(dbPath)} ".tables" 2>&1`);
 export const sqliteQuery = (sid: string, dbPath: string, sql: string) =>
   safeExec(sid, `sqlite3 -header -column ${shQuote(dbPath)} ${shQuote(sql)} 2>&1 | head -n 80`);
-export async function sqliteExportCsv(sid: string, dbPath: string, sql: string): Promise<string> {
-  const csv = await safeExec(sid, `sqlite3 -header -csv ${shQuote(dbPath)} ${shQuote(sql)} 2>&1 | head -n 500`);
+export async function sqliteExportCsv(sid: string, dbPath: string, sql: string, redact = true): Promise<string> {
+  const rawCsv = await safeExec(sid, `sqlite3 -header -csv ${shQuote(dbPath)} ${shQuote(sql)} 2>&1 | head -n 500`);
+  const csv = redact ? redactReportText(rawCsv) : rawCsv;
   const path = `${FileSystem.documentDirectory}mshellmate_query_${Date.now()}.csv`;
   await FileSystem.writeAsStringAsync(path, csv, { encoding: FileSystem.EncodingType.UTF8 });
   if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(path);
@@ -124,7 +125,7 @@ export async function listBackupsInDir(sid: string, dir: string): Promise<string
 }
 export const restoreBackupFile = (sid: string, bakPath: string) => {
   const orig = bakPath.replace(/\.bak$/, "");
-  return safeExec(sid, `cp -f ${shQuote(bakPath)} ${shQuote(orig)} && echo "Restored ${orig}"`);
+  return safeExec(sid, `cp -f ${shQuote(bakPath)} ${shQuote(orig)} && printf 'Restored %s\\n' ${shQuote(orig)}`);
 };
 
 // --- Redacted Report Export (secrets + tokens + IPv4 redacted) ---
