@@ -4,17 +4,19 @@ import { askGemini, computeLineDiff, detectDestructiveCommand, type DiffLine, ty
 import { saveRemoteFileWithSafety } from "@/services/editorService";
 import { SecureStorage } from "@/services/secureStorage";
 import { execCommand } from "@/services/sshService";
-import { fetchPm2List, fetchServerMetrics, fetchTopProcesses, parseSshConfigText, type ServerMetrics } from "@/services/serverOpsService";
+import { parseSshConfigText } from "@/services/serverOpsService";
+import { exportEncryptedBackup, importEncryptedBackup } from "@/services/backupService";
 import { upsertHost, listHosts } from "@/services/database";
+import { DevOpsSuitePanel } from "@/components/DevOpsSuitePanel";
+import { BRANDING } from "@/constants/branding";
 import { useAppStore } from "@/store/useAppStore";
 import { useEditorStore } from "@/store/useEditorStore";
-import { BRANDING } from "@/constants/branding";
 
 export default function AiAndOpsScreen() {
   const { activeSessionId, sessions, setHosts, setFlagSecure, flagSecure } = useAppStore();
   const { openFile, autoBackup, setOpenFile, markSaved } = useEditorStore();
 
-  const [tab, setTab] = useState<"ai" | "ops" | "settings">("ai");
+  const [tab, setTab] = useState<"ai" | "pro" | "settings">("ai");
   const [model, setModel] = useState<GeminiModel>("gemini-2.5-flash");
   const [redact, setRedact] = useState(true);
   const [shellMode, setShellMode] = useState(false);
@@ -26,8 +28,7 @@ export default function AiAndOpsScreen() {
   const [diffLines, setDiffLines] = useState<DiffLine[]>([]);
   const [apiKeyIn, setApiKeyIn] = useState("");
   const [sshCfgIn, setSshCfgIn] = useState("");
-  const [metrics, setMetrics] = useState<ServerMetrics | null>(null);
-  const [opsOutput, setOpsOutput] = useState("");
+  const [bakPass, setBakPass] = useState("");
 
   const active = sessions.find((s) => s.sessionId === activeSessionId && s.status === "connected") ?? null;
 
@@ -76,9 +77,9 @@ export default function AiAndOpsScreen() {
     };
 
     if (danger.length > 0) {
-      Alert.alert("⚠️ DESTRUCTIVE COMMAND DETECTED", `Matched: ${danger.join(", ")}\n\nCommand:\n${cmd}`, [
+      Alert.alert("DESTRUCTIVE COMMAND DETECTED", `Matched: ${danger.join(", ")}\n\nCommand:\n${cmd}`, [
         { text: "Cancel", style: "cancel" },
-        { text: "I Understand, Proceed", style: "destructive", onPress: () => Alert.alert("Final Confirmation", "Run destructive command on server?", [
+        { text: "Proceed", style: "destructive", onPress: () => Alert.alert("Final Confirmation", "Run destructive command on server?", [
           { text: "Abort", style: "cancel" },
           { text: "EXECUTE", style: "destructive", onPress: () => void executeNow() },
         ]) },
@@ -114,9 +115,9 @@ export default function AiAndOpsScreen() {
   return (
     <View style={styles.root}>
       <View style={styles.topTabs}>
-        {(["ai", "ops", "settings"] as const).map((t) => (
+        {(["ai", "pro", "settings"] as const).map((t) => (
           <TouchableOpacity key={t} style={[styles.topTab, tab === t && styles.topTabAct]} onPress={() => setTab(t)}>
-            <Text style={styles.txt}>{t === "ai" ? "Gemini AI" : t === "ops" ? "Server Ops" : "Settings"}</Text>
+            <Text style={styles.txt}>{t === "ai" ? "Gemini AI" : t === "pro" ? "Pro Tools" : "Settings"}</Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -136,7 +137,7 @@ export default function AiAndOpsScreen() {
           </View>
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
-            {["Explain open file", "Fix bugs", "Generate Nginx config", "Write PM2 ecosystem"].map((q) => (
+            {["Why is my RAM high?", "Explain open file", "Fix bugs", "Write nginx config"].map((q) => (
               <TouchableOpacity key={q} style={styles.chip} onPress={() => void runAi(q)}><Text style={styles.txt}>{q}</Text></TouchableOpacity>
             ))}
           </ScrollView>
@@ -157,7 +158,7 @@ export default function AiAndOpsScreen() {
           {answer ? <Text style={styles.ansBox}>{answer}</Text> : null}
           {shellMode && answer ? (
             <TouchableOpacity style={[styles.goBtn, { backgroundColor: "#059669" }]} onPress={() => void runApprovedShell()}>
-              <Text style={styles.txt}>▶ Review & Run Command</Text>
+              <Text style={styles.txt}>Review & Run Command</Text>
             </TouchableOpacity>
           ) : null}
 
@@ -170,7 +171,7 @@ export default function AiAndOpsScreen() {
                 </Text>
               ))}
               <View style={styles.row}>
-                <TouchableOpacity style={[styles.goBtn, { flex: 1, backgroundColor: "#334155" }]} onPress={() => { setProposedCode(null); setDiffLines([]); }}><Text style={styles.txt}>Reject</Text></TouchableOpacity>
+                <TouchableOpacity style={[styles.goBtn, { flex: 1, backgroundColor: "#1E1E24" }]} onPress={() => { setProposedCode(null); setDiffLines([]); }}><Text style={styles.txt}>Reject</Text></TouchableOpacity>
                 <TouchableOpacity style={[styles.goBtn, { flex: 1, backgroundColor: "#16A34A" }]} onPress={() => void applyDiff()}><Text style={styles.txt}>Approve & Save</Text></TouchableOpacity>
               </View>
             </View>
@@ -178,32 +179,20 @@ export default function AiAndOpsScreen() {
         </ScrollView>
       ) : null}
 
-      {tab === "ops" ? (
-        <ScrollView style={{ flex: 1 }}>
-          {!active ? <Text style={styles.empty}>Connect to a host first for live server metrics.</Text> : (
-            <>
-              <View style={styles.row}>
-                <TouchableOpacity style={styles.goBtn} onPress={async () => setMetrics(await fetchServerMetrics(active.sessionId))}><Text style={styles.txt}>🔄 Metrics</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.goBtn} onPress={async () => setOpsOutput(await fetchPm2List(active.sessionId))}><Text style={styles.txt}>PM2</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.goBtn} onPress={async () => setOpsOutput(await fetchTopProcesses(active.sessionId))}><Text style={styles.txt}>Processes</Text></TouchableOpacity>
-              </View>
-              {metrics ? (
-                <View style={styles.card}>
-                  <Text style={styles.txt}>CPU Load: {metrics.cpuLoad}</Text>
-                  <Text style={styles.txt}>RAM: {metrics.memUsedMb} MB / {metrics.memTotalMb} MB</Text>
-                  <Text style={styles.txt}>Disk (/): {metrics.diskUsedPct}</Text>
-                  <Text style={styles.txt}>Uptime: {metrics.uptime}</Text>
-                </View>
-              ) : null}
-              {opsOutput ? <Text style={styles.ansBox}>{opsOutput}</Text> : null}
-            </>
-          )}
-        </ScrollView>
+      {tab === "pro" ? (
+        <DevOpsSuitePanel
+          sessionId={active?.sessionId ?? null}
+          onExplainWithGemini={(errTxt) => {
+            setPrompt(errTxt);
+            setTab("ai");
+            void runAi(errTxt);
+          }}
+        />
       ) : null}
 
       {tab === "settings" ? (
         <ScrollView style={{ flex: 1 }}>
-          <Text style={styles.lbl}>Gemini API Key (Stored in Android Keystore)</Text>
+          <Text style={styles.lbl}>Gemini API Key (Android Keystore)</Text>
           <TextInput value={apiKeyIn} onChangeText={setApiKeyIn} placeholder="AIza..." placeholderTextColor="#64748B" secureTextEntry style={styles.input} />
           <TouchableOpacity style={styles.goBtn} onPress={async () => { await SecureStorage.setSecret(SecureStorage.geminiApiKey(), apiKeyIn.trim()); Alert.alert("Saved", "Gemini API key stored securely."); }}>
             <Text style={styles.txt}>Save Gemini Key</Text>
@@ -214,8 +203,24 @@ export default function AiAndOpsScreen() {
             <Switch value={flagSecure} onValueChange={setFlagSecure} />
           </View>
 
+          <Text style={styles.lbl}>Encrypted Backup & Restore (.mshellmate)</Text>
+          <TextInput value={bakPass} onChangeText={setBakPass} placeholder="Backup password (min 4 chars)..." placeholderTextColor="#64748B" secureTextEntry style={styles.input} />
+          <View style={styles.row}>
+            <TouchableOpacity style={[styles.goBtn, { flex: 1 }]} onPress={async () => {
+              try { await exportEncryptedBackup(bakPass); Alert.alert("Backup Ready", "Encrypted .mshellmate backup exported."); }
+              catch (e: any) { Alert.alert("Backup Error", e?.message || "Failed"); }
+            }}><Text style={styles.txt}>Export Backup</Text></TouchableOpacity>
+            <TouchableOpacity style={[styles.goBtn, { flex: 1, backgroundColor: "#1E1E24" }]} onPress={async () => {
+              try {
+                const res = await importEncryptedBackup(bakPass);
+                setHosts(await listHosts());
+                Alert.alert("Restored", `Restored ${res.hosts} hosts & ${res.snippets} snippets.`);
+              } catch (e: any) { Alert.alert("Restore Error", e?.message || "Failed"); }
+            }}><Text style={styles.txt}>Restore Backup</Text></TouchableOpacity>
+          </View>
+
           <Text style={styles.lbl}>Import ~/.ssh/config</Text>
-          <TextInput value={sshCfgIn} onChangeText={setSshCfgIn} placeholder="Paste ~/.ssh/config..." placeholderTextColor="#64748B" multiline style={[styles.input, { height: 90 }]} />
+          <TextInput value={sshCfgIn} onChangeText={setSshCfgIn} placeholder="Paste ~/.ssh/config..." placeholderTextColor="#64748B" multiline style={[styles.input, { height: 84 }]} />
           <TouchableOpacity style={styles.goBtn} onPress={async () => {
             const parsed = parseSshConfigText(sshCfgIn);
             for (const h of parsed) await upsertHost(h);
@@ -224,7 +229,8 @@ export default function AiAndOpsScreen() {
           }}>
             <Text style={styles.txt}>Import Hosts</Text>
           </TouchableOpacity>
-          <View style={[styles.card, { marginTop: 12, borderWidth: 1, borderColor: "#1E1E24" }]}>
+
+          <View style={[styles.card, { marginTop: 10, borderWidth: 1, borderColor: "#1E1E24" }]}>
             <Text style={styles.txt}>{BRANDING.APP_NAME} • Created by {BRANDING.CREATOR_NAME}</Text>
             <Text style={{ color: "#8A8F98", fontSize: 11 }}>Support the project by following on GitHub ({BRANDING.GITHUB_HANDLE})</Text>
             <TouchableOpacity style={[styles.goBtn, { marginTop: 8, marginBottom: 0 }]} onPress={() => void Linking.openURL(BRANDING.GITHUB_URL)}>
@@ -240,22 +246,21 @@ export default function AiAndOpsScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: "#050507", padding: 12 },
   topTabs: { flexDirection: "row", gap: 6, marginBottom: 10 },
-  topTab: { flex: 1, backgroundColor: "#0B0B0F", paddingVertical: 8, borderRadius: 8, alignItems: "center" },
-  topTabAct: { backgroundColor: "#A855F7" },
+  topTab: { flex: 1, backgroundColor: "#0B0B0F", borderWidth: 1, borderColor: "#1E1E24", paddingVertical: 8, borderRadius: 8, alignItems: "center" },
+  topTabAct: { backgroundColor: "#A855F7", borderColor: "#A855F7" },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8, alignItems: "center" },
-  pill: { backgroundColor: "#121218", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
-  chip: { backgroundColor: "#0B0B0F", borderWidth: 1, borderColor: "#334155", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, marginRight: 6 },
-  input: { backgroundColor: "#0B0B0F", color: "#FFF", borderRadius: 10, padding: 10, marginBottom: 8, borderWidth: 1, borderColor: "#121218" },
+  pill: { backgroundColor: "#121218", borderWidth: 1, borderColor: "#1E1E24", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  chip: { backgroundColor: "#0B0B0F", borderWidth: 1, borderColor: "#1E1E24", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, marginRight: 6 },
+  input: { backgroundColor: "#0B0B0F", color: "#FFF", borderRadius: 10, padding: 10, marginBottom: 8, borderWidth: 1, borderColor: "#1E1E24" },
   goBtn: { backgroundColor: "#A855F7", padding: 11, borderRadius: 10, alignItems: "center", marginBottom: 8 },
-  txt: { color: "#F8FAFC", fontSize: 12, fontWeight: "700" },
-  usage: { color: "#A78BFA", fontSize: 11, marginBottom: 6 },
-  ansBox: { backgroundColor: "#0B0B0F", color: "#E2E8F0", padding: 12, borderRadius: 10, fontFamily: "monospace", fontSize: 12, marginBottom: 10 },
-  diffBox: { backgroundColor: "#090D16", padding: 10, borderRadius: 10, borderWidth: 1, borderColor: "#334155", marginBottom: 16 },
-  diffHdr: { color: "#F8FAFC", fontWeight: "700", marginBottom: 6 },
+  txt: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  usage: { color: "#C084FC", fontSize: 11, marginBottom: 6 },
+  ansBox: { backgroundColor: "#0B0B0F", color: "#E2E8F0", padding: 12, borderRadius: 10, borderWidth: 1, borderColor: "#1E1E24", fontFamily: "monospace", fontSize: 12, marginBottom: 10 },
+  diffBox: { backgroundColor: "#090D16", padding: 10, borderRadius: 10, borderWidth: 1, borderColor: "#1E1E24", marginBottom: 16 },
+  diffHdr: { color: "#FFFFFF", fontWeight: "700", marginBottom: 6 },
   diffLine: { fontFamily: "monospace", fontSize: 11, color: "#94A3B8" },
   diffAdd: { backgroundColor: "rgba(22,163,74,0.25)", color: "#86EFAC" },
   diffDel: { backgroundColor: "rgba(220,38,38,0.25)", color: "#FCA5A5" },
   card: { backgroundColor: "#0B0B0F", padding: 12, borderRadius: 10, gap: 4, marginBottom: 10 },
-  lbl: { color: "#CBD5E1", fontSize: 12, fontWeight: "700", marginBottom: 6 },
-  empty: { color: "#64748B", textAlign: "center", marginTop: 40 },
+  lbl: { color: "#94A3B8", fontSize: 12, fontWeight: "700", marginBottom: 6 },
 });
