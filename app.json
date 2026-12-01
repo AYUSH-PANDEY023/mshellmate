@@ -24,13 +24,29 @@
         "android.permission.WAKE_LOCK",
         "android.permission.USE_BIOMETRIC",
         "android.permission.POST_NOTIFICATIONS"
+      ],
+      "versionCode": 1,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW"
       ]
     },
     "plugins": [
       "expo-router",
       "expo-secure-store",
       "expo-sqlite",
-      "./plugins/withShellMateSsh"
-    ]
+      "./plugins/withShellMateSsh",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableProguardInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "extraProguardRules": "-keep class com.jcraft.jsch.** { *; }\n-keep class org.bouncycastle.** { *; }\n-keep class com.ayushpandey.shellmate.ssh.** { *; }"
+          }
+        }
+      ]
+    ],
+    "jsEngine": "hermes"
   }
 }

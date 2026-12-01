@@ -190,7 +190,11 @@ export default function TerminalScreen() {
       };
       attemptReconnect(1);
     });
-    return () => { sub.remove(); subClose.remove(); };
+    return () => {
+      sub.remove();
+      subClose.remove();
+      Object.values(reconnectTimerRef.current).forEach(clearTimeout);
+    };
   }, []);
 
   // Hide app header & bottom tab bar while terminal is active & immersive
