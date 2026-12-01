@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Alert, Linking, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import {
   OFFLINE_CHEATSHEET, addCronJob, auditPortsAndFirewall, exportRedactedReport,
-  describeCronExpr, gitBranches, gitCheckout, gitCommitPush, gitDiff, gitPull, gitStashPop, gitStashPush, gitStatus, isWriteSql, sqliteExportCsv, validateCronExpr, inspectNginxAndSsl, listBackupsInDir,
+  describeCronExpr, gitBranches, gitCommitPush, gitDiff, gitPull, gitStashPop, gitStashPush, gitStatus, isWriteSql, sqliteExportCsv, validateCronExpr, inspectNginxAndSsl, listBackupsInDir,
   listCronJobs, loadRemoteEnv, reloadNginx, restoreBackupFile, runSafeRescueCleanup,
   saveRemoteEnv, scanServerHogs, sqliteQuery, sqliteTables, type EnvEntry,
 } from "@/services/devToolsService";

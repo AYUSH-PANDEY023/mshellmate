@@ -99,8 +99,35 @@ export function resizeShell(sessionId: string, cols: number, rows: number): void
   ShellMateSsh?.resize(sessionId, cols, rows);
 }
 
-export async function execCommand(sessionId: string, cmd: string, timeoutMs = 15000): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  return ShellMateSsh.exec(sessionId, cmd);
+export async function execCommand(
+  sessionId: string,
+  cmd: string,
+  timeoutMs = 15000,
+  signal?: AbortSignal
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  if (signal?.aborted) throw new Error("Command cancelled.");
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let abortHandler: (() => void) | null = null;
+  try {
+    const racePromises: Promise<{ stdout: string; stderr: string; exitCode: number }>[] = [
+      ShellMateSsh.exec(sessionId, cmd),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+      }),
+    ];
+    if (signal) {
+      racePromises.push(
+        new Promise((_, reject) => {
+          abortHandler = () => reject(new Error("Command cancelled."));
+          signal.addEventListener("abort", abortHandler, { once: true });
+        })
+      );
+    }
+    return await Promise.race(racePromises);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && abortHandler) signal.removeEventListener("abort", abortHandler);
+  }
 }
 
 export async function installPublicKeyOnServer(sessionId: String, publicKey: string): Promise<void> {
