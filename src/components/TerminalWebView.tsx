@@ -16,6 +16,9 @@ interface Props {
   onInput: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
   onFontSizeChange: (size: number) => void;
+  hardwareShortcuts?: boolean;
+  onToggleSearch?: () => void;
+  onBell?: () => void;
 }
 
 export const TERMINAL_THEMES: Record<
@@ -57,6 +60,9 @@ export const TerminalWebView: React.FC<Props> = ({
   onInput,
   onResize,
   onFontSizeChange,
+  hardwareShortcuts = true,
+  onToggleSearch,
+  onBell,
 }) => {
   const webRef = useRef<WebView>(null);
   const [kbOpen, setKbOpen] = useState(false);
@@ -232,6 +238,46 @@ export const TerminalWebView: React.FC<Props> = ({
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => requestAnimationFrame(doFit)).observe(el);
     window.addEventListener('resize', doFit);
     term.onData((data) => post({ type: 'input', data }));
+    term.onBell(() => post({ type: 'bell' }));
+    if (${hardwareShortcuts ? "true" : "false"}) {
+      term.attachCustomKeyEventHandler((ev) => {
+        if (!ev.ctrlKey) return true;
+        if (ev.shiftKey && ev.code === 'KeyC') {
+          if (ev.type === 'keydown') {
+            const t = term.getSelection();
+            if (t) post({ type: 'copy', text: t });
+          }
+          return false;
+        }
+        if (ev.shiftKey && ev.code === 'KeyV') {
+          if (ev.type === 'keydown') post({ type: 'requestPaste' });
+          return false;
+        }
+        if (!ev.shiftKey && ev.code === 'KeyF') {
+          if (ev.type === 'keydown') post({ type: 'toggleSearch' });
+          return false;
+        }
+        if (ev.key === '=' || ev.key === '+') {
+          if (ev.type === 'keydown') {
+            const next = Math.min(22, (term.options.fontSize || 12) + 1);
+            term.options.fontSize = next;
+            fitAddon.fit();
+            post({ type: 'fontSize', size: next });
+          }
+          return false;
+        }
+        if (ev.key === '-') {
+          if (ev.type === 'keydown') {
+            const next = Math.max(9, (term.options.fontSize || 12) - 1);
+            term.options.fontSize = next;
+            fitAddon.fit();
+            post({ type: 'fontSize', size: next });
+          }
+          return false;
+        }
+        return true;
+      });
+    }
     document.addEventListener('contextmenu', (ev) => { ev.preventDefault(); return false; }, true);
 
     let selState = null;
@@ -452,7 +498,9 @@ export const TerminalWebView: React.FC<Props> = ({
         count?: number;
       };
       if (msg.type === "input" && typeof msg.data === "string") sendWithModifiers(msg.data);
-      else if (msg.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") onResize(msg.cols, msg.rows);
+      else if (msg.type === "bell") { onBell?.(); return; }
+      if (msg.type === "toggleSearch") { onToggleSearch?.(); return; }
+      if (msg.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") onResize(msg.cols, msg.rows);
       else if (msg.type === "fontSize" && typeof msg.size === "number") onFontSizeChange(msg.size);
       else if (msg.type === "copy" && typeof msg.text === "string") void Clipboard.setStringAsync(msg.text).then(() => showToast("Copied"));
       else if (msg.type === "requestPaste") void triggerPasteFromClipboard();

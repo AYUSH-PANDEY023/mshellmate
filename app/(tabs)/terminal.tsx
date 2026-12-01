@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, Vibration, View } from "react-native";
+import * as LocalAuthentication from "expo-local-authentication";
 import { useNavigation, useRouter } from "expo-router";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -43,6 +44,7 @@ export default function TerminalScreen() {
   const [reconnectState, setReconnectState] = useState<Record<string, { active: boolean; attempt: number; max: number }>>({});
   const reconnectTimerRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const [varPrompt, setVarPrompt] = useState<{ title: string; template: string; vars: string[]; values: Record<string, string> } | null>(null);
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
 
   const active = sessions.find((s) => s.sessionId === activeSessionId) ?? null;
   const activeHost = useMemo(() => (active ? hosts.find((h) => h.id === active.hostId) ?? null : null), [active, hosts]);
@@ -322,6 +324,12 @@ export default function TerminalScreen() {
           onInput={handleTerminalInput}
           onResize={(c, r) => resizeShell(active.sessionId, c, r)}
           onFontSizeChange={updateFont}
+          hardwareShortcuts={settings.keyboard.hardwareShortcuts}
+          onToggleSearch={() => setSearchOpen((v) => !v)}
+          onBell={() => {
+            if (settings.terminal.bell === "haptic") Vibration.vibrate(25);
+            else if (settings.terminal.bell === "notification") Vibration.vibrate([0, 40, 60, 40]);
+          }}
         />
       )}
 
@@ -336,7 +344,19 @@ export default function TerminalScreen() {
             ["metrics", "Metrics"],
             ["guard", "Guard"],
           ] as const).map(([t, lbl]) => (
-            <TouchableOpacity key={t} style={[styles.sheetTab, { paddingHorizontal: 12 }, toolsTab === t && styles.sheetTabAct]} onPress={() => setToolsTab(t)}>
+            <TouchableOpacity key={t} style={[styles.sheetTab, { paddingHorizontal: 12 }, toolsTab === t && styles.sheetTabAct]} onPress={async () => {
+              if (t === "keys" && settings.security.biometricVaultLock && !vaultUnlocked) {
+                try {
+                  const hasHw = await LocalAuthentication.hasHardwareAsync();
+                  if (hasHw) {
+                    const res = await LocalAuthentication.authenticateAsync({ promptMessage: "Unlock SSH Key Vault" });
+                    if (!res.success) return;
+                  }
+                } catch {}
+                setVaultUnlocked(true);
+              }
+              setToolsTab(t);
+            }}>
               <Text style={styles.sheetTabTxt}>{lbl}</Text>
             </TouchableOpacity>
           ))}
