@@ -106,19 +106,32 @@ export async function execCommand(
   signal?: AbortSignal
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   if (signal?.aborted) throw new Error("Command cancelled.");
+  const execId = `ex_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let abortHandler: (() => void) | null = null;
+  const cancelNative = () => {
+    try { void ShellMateSsh.cancelExec?.(execId); } catch {}
+  };
   try {
+    const execPromise = ShellMateSsh.execWithId
+      ? ShellMateSsh.execWithId(sessionId, cmd, execId)
+      : ShellMateSsh.exec(sessionId, cmd);
     const racePromises: Promise<{ stdout: string; stderr: string; exitCode: number }>[] = [
-      ShellMateSsh.exec(sessionId, cmd),
+      execPromise,
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+        timer = setTimeout(() => {
+          cancelNative();
+          reject(new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s`));
+        }, timeoutMs);
       }),
     ];
     if (signal) {
       racePromises.push(
         new Promise((_, reject) => {
-          abortHandler = () => reject(new Error("Command cancelled."));
+          abortHandler = () => {
+            cancelNative();
+            reject(new Error("Command cancelled."));
+          };
           signal.addEventListener("abort", abortHandler, { once: true });
         })
       );

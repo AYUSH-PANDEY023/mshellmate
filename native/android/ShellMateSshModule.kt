@@ -234,6 +234,50 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    private val execChannels = java.util.concurrent.ConcurrentHashMap<String, ChannelExec>()
+
+    @ReactMethod
+    fun cancelExec(execId: String, promise: Promise) {
+        val ch = execChannels.remove(execId)
+        try {
+            ch?.disconnect()
+            promise.resolve(ch != null)
+        } catch (e: Throwable) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun execWithId(sessionId: String, command: String, execId: String, promise: Promise) {
+        executor.execute {
+            var channel: ChannelExec? = null
+            try {
+                val session = sessions[sessionId] ?: throw IllegalStateException("Session not connected")
+                if (!session.isConnected) { try { session.connect(10000) } catch (_: Throwable) {} }
+                channel = session.openChannel("exec") as ChannelExec
+                execChannels[execId] = channel
+                channel.setCommand(command)
+                val stdout = channel.inputStream
+                val stderr = channel.errStream
+                channel.connect(10000)
+                val outStr = stdout.bufferedReader().use { it.readText() }
+                val errStr = stderr.bufferedReader().use { it.readText() }
+                val exitCode = channel.exitStatus
+                promise.resolve(Arguments.createMap().apply {
+                    putString("stdout", outStr)
+                    putString("stderr", errStr)
+                    putInt("exitCode", exitCode)
+                })
+            } catch (e: Throwable) {
+                promise.reject("EXEC_ERR", e.message, e)
+            } finally {
+                execChannels.remove(execId)
+                try { channel?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    @ReactMethod
     fun exec(sessionId: String, command: String, promise: Promise) {
         executor.execute {
             try {

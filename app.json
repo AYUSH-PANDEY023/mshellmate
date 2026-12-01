@@ -16,7 +16,7 @@
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
-        "backgroundColor": "#F4F7FA"
+        "backgroundColor": "#05070E"
       },
       "permissions": [
         "android.permission.INTERNET",
@@ -47,6 +47,11 @@
         }
       ]
     ],
-    "jsEngine": "hermes"
+    "jsEngine": "hermes",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#05070E"
+    }
   }
 }

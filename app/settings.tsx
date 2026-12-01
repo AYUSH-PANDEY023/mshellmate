@@ -20,7 +20,6 @@ import { SecureStorage } from "@/services/secureStorage";
 import {
   DEFAULT_EXTRA_KEYS,
   useSettingsStore,
-  type AppSettings,
   type SettingsSectionKey,
 } from "@/store/useSettingsStore";
 import { useAppStore } from "@/store/useAppStore";

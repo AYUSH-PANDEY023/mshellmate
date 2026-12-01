@@ -206,6 +206,7 @@ export default function AiAndOpsScreen() {
           </View>
 
           <Text style={styles.lbl}>Encrypted Backup & Restore (.mshellmate)</Text>
+          <Text style={{ color: "#94A3B8", fontSize: 11, marginBottom: 6 }}>SSH keys are not included in backups.</Text>
           <TextInput value={bakPass} onChangeText={setBakPass} placeholder="Backup password (min 4 chars)..." placeholderTextColor="#64748B" secureTextEntry style={styles.input} />
           <View style={styles.row}>
             <TouchableOpacity style={[styles.goBtn, { flex: 1 }]} onPress={async () => {

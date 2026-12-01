@@ -5,7 +5,7 @@ import { useNavigation, useRouter } from "expo-router";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { TERMINAL_THEMES, TerminalWebView } from "@/components/TerminalWebView";
-import type { TerminalFontFamily, TerminalThemeName } from "@/types/ssh";
+import type { TerminalThemeName } from "@/types/ssh";
 import { DevOpsSuitePanel } from "@/components/DevOpsSuitePanel";
 import { SshKeyManagerPanel } from "@/components/SshKeyManagerPanel";
 import { LiveMetricsCard } from "@/components/LiveMetricsCard";
