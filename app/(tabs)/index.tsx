@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Alert, FlatList, Image, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { deleteHost, listHosts, upsertHost } from "@/services/database";
+import { deleteHost, getHostMetaMap, listHosts, updateHostMeta, upsertHost, type HostMeta } from "@/services/database";
 import { SecureStorage } from "@/services/secureStorage";
 import { connectHost, generateKeyPair, startShell } from "@/services/sshService";
 import { startKeepAliveService } from "@/services/opsManagerService";
@@ -24,6 +24,9 @@ export default function HostsScreen() {
 
   const [search, setSearch] = useState("");
   const [groupFilter, setGroupFilter] = useState("All");
+  const [hostMeta, setHostMeta] = useState<Record<string, HostMeta>>({});
+  const [groupInput, setGroupInput] = useState("Servers");
+  const [tagsInput, setTagsInput] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false);
 
   const [label, setLabel] = useState("");
@@ -36,27 +39,42 @@ export default function HostsScreen() {
   const [keyFileName, setKeyFileName] = useState("");
   const [passphrase, setPassphrase] = useState("");
 
-  const reload = async () => setHosts(await listHosts());
+  const reload = async () => {
+    setHosts(await listHosts());
+    setHostMeta(await getHostMetaMap());
+  };
   useEffect(() => { void reload(); }, []);
 
   const groups = useMemo(() => {
-    const set = new Set<string>(["All"]);
+    const set = new Set<string>(["All", "★ Favorites"]);
     for (const h of hosts) set.add(h.groupName || "Servers");
     return Array.from(set);
   }, [hosts]);
 
+  const recentHosts = useMemo(() => {
+    return [...hosts]
+      .filter((h) => hostMeta[h.id]?.lastConnectedAt)
+      .sort((a, b) => (hostMeta[b.id]?.lastConnectedAt || 0) - (hostMeta[a.id]?.lastConnectedAt || 0))
+      .slice(0, 5);
+  }, [hosts, hostMeta]);
+
   const filteredHosts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return hosts.filter((h) => {
-      if (groupFilter !== "All" && (h.groupName || "Servers") !== groupFilter) return false;
-      if (!q) return true;
-      return (
-        h.label.toLowerCase().includes(q) ||
-        h.host.toLowerCase().includes(q) ||
-        h.username.toLowerCase().includes(q)
-      );
-    });
-  }, [hosts, search, groupFilter]);
+    return hosts
+      .filter((h) => {
+        if (groupFilter === "★ Favorites" && !hostMeta[h.id]?.favorite) return false;
+        else if (groupFilter !== "All" && groupFilter !== "★ Favorites" && (h.groupName || "Servers") !== groupFilter) return false;
+        if (!q) return true;
+        return (
+          h.label.toLowerCase().includes(q) ||
+          h.host.toLowerCase().includes(q) ||
+          h.username.toLowerCase().includes(q) ||
+          (h.groupName || "").toLowerCase().includes(q) ||
+          h.tags.some((t) => t.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => Number(Boolean(hostMeta[b.id]?.favorite)) - Number(Boolean(hostMeta[a.id]?.favorite)));
+  }, [hosts, hostMeta, search, groupFilter]);
 
   const handleUploadKeyFile = async () => {
     try {
@@ -84,8 +102,11 @@ export default function HostsScreen() {
       port: Number(port) || 22,
       username: username.trim(),
       authMethod: authTab,
-      groupName: "Servers",
-      tags: keyFileName ? [keyFileName] : [],
+      groupName: groupInput.trim() || "Servers",
+      tags: [
+        ...tagsInput.split(",").map((t) => t.trim()).filter(Boolean),
+        ...(keyFileName ? [keyFileName] : []),
+      ],
       color: colors.accentPrimary,
       keepAliveMs: 15000,
       autoReconnect: true,
@@ -101,7 +122,7 @@ export default function HostsScreen() {
       if (passphrase) await SecureStorage.setSecret(SecureStorage.hostPassphraseKey(id), passphrase);
     }
     setSheetOpen(false);
-    setLabel(""); setHost(""); setPassword(""); setPrivateKey(""); setKeyFileName(""); setPassphrase("");
+    setLabel(""); setHost(""); setPassword(""); setPrivateKey(""); setKeyFileName(""); setPassphrase(""); setGroupInput("Servers"); setTagsInput("");
     await reload();
   };
 
@@ -122,6 +143,7 @@ export default function HostsScreen() {
       await startShell(sessionId, 80, 24);
       updateSession(sessionId, { status: "connected" });
       startKeepAliveService(item.label);
+      void updateHostMeta(item.id, { lastConnectedAt: Date.now() }).then(setHostMeta);
     } catch (e: any) {
       updateSession(sessionId, { status: "error", error: e?.message || "Connection failed" });
     }
@@ -174,6 +196,17 @@ export default function HostsScreen() {
           />
         </View>
 
+        {recentHosts.length > 0 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 38, marginBottom: 6 }} contentContainerStyle={{ gap: SPACING.xs, alignItems: "center" }}>
+            <Text style={{ color: colors.textSecondary, fontSize: 11, fontWeight: "700", marginRight: 4 }}>Recent:</Text>
+            {recentHosts.map((rh) => (
+              <Pressable key={rh.id} onPress={() => void handleConnect(rh)} style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: colors.bgElevated, borderWidth: 1, borderColor: colors.borderSubtle }}>
+                <Text style={{ color: colors.textPrimary, fontSize: 11, fontWeight: "600" }}>{rh.label}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        ) : null}
+
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={{ gap: SPACING.sm }}>
           {groups.map((g) => (
             <Chip key={g} label={g} active={groupFilter === g} onPress={() => setGroupFilter(g)} />
@@ -221,9 +254,28 @@ export default function HostsScreen() {
                       </View>
                     </View>
                     <Text style={[TYPOGRAPHY.mono, { color: colors.textSecondary, marginTop: SPACING.xs }]}>
-                      {item.username}@{item.host} • port {item.port}
+                      {item.username}@{item.host} • port {item.port} • {item.groupName || "Servers"}
                     </Text>
+                    {item.tags.length > 0 ? (
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 6 }}>
+                        {item.tags.map((tg, ti) => (
+                          <View key={`${tg}_${ti}`} style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: colors.bgElevated, borderWidth: 1, borderColor: colors.borderSubtle }}>
+                            <Text style={{ color: colors.textSecondary, fontSize: 10, fontFamily: "monospace" }}>{tg}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
                   </View>
+                  <Pressable
+                    hitSlop={8}
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      void updateHostMeta(item.id, { favorite: !hostMeta[item.id]?.favorite }).then(setHostMeta);
+                    }}
+                    style={{ padding: 6 }}
+                  >
+                    <Ionicons name={hostMeta[item.id]?.favorite ? "star" : "star-outline"} size={18} color={hostMeta[item.id]?.favorite ? "#FACC15" : colors.textSecondary} />
+                  </Pressable>
                   <Ionicons name="chevron-forward-outline" size={18} color={colors.textSecondary} />
                 </View>
               </Card>
@@ -247,6 +299,11 @@ export default function HostsScreen() {
         <ResponsiveRow gap={SPACING.sm}>
           <TextInput placeholder="Port (22)" placeholderTextColor={colors.textSecondary} style={[styles.input, { flex: 1, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={port} onChangeText={setPort} keyboardType="numeric" />
           <TextInput placeholder="Username" placeholderTextColor={colors.textSecondary} style={[styles.input, { flex: 2, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={username} onChangeText={setUsername} autoCapitalize="none" />
+        </ResponsiveRow>
+
+        <ResponsiveRow gap={SPACING.sm}>
+          <TextInput placeholder="Group (e.g. Prod)" placeholderTextColor={colors.textSecondary} style={[styles.input, { flex: 1, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={groupInput} onChangeText={setGroupInput} />
+          <TextInput placeholder="Tags (comma separated)" placeholderTextColor={colors.textSecondary} style={[styles.input, { flex: 1, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={tagsInput} onChangeText={setTagsInput} autoCapitalize="none" />
         </ResponsiveRow>
 
         <ResponsiveRow gap={SPACING.sm} style={{ marginBottom: SPACING.md }}>

@@ -145,5 +145,52 @@ export async function setSetting(key: string, value: string): Promise<void> {
 
 export async function clearCommandHistory(): Promise<void> {
   const db = await getDb();
-  await db.runAsync("DELETE FROM kv_settings WHERE key LIKE 'cmd_hist_%'");
+  await db.runAsync("DELETE FROM kv_settings WHERE k LIKE 'cmd_hist_%'");
+}
+
+const SENSITIVE_CMD_RE = /(password|passwd|secret|token|api[_-]?key|bearer|authorization:|export\s+[A-Z0-9_]*(KEY|TOKEN|PASS|SECRET)=)/i;
+
+export async function getHostCommandHistory(hostId: string): Promise<string[]> {
+  const raw = await getSetting(`cmd_hist_${hostId}`);
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function appendHostCommandHistory(hostId: string, cmd: string): Promise<string[]> {
+  const clean = cmd.trim();
+  if (clean.length < 2 || SENSITIVE_CMD_RE.test(clean)) {
+    return getHostCommandHistory(hostId);
+  }
+  const prev = await getHostCommandHistory(hostId);
+  const next = [clean, ...prev.filter((x) => x !== clean)].slice(0, 40);
+  await setSetting(`cmd_hist_${hostId}`, JSON.stringify(next));
+  return next;
+}
+
+export interface HostMeta {
+  favorite?: boolean;
+  lastConnectedAt?: number;
+  startupSnippetId?: string | null;
+}
+
+export async function getHostMetaMap(): Promise<Record<string, HostMeta>> {
+  const raw = await getSetting("host_meta_v1");
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw) || {};
+  } catch {
+    return {};
+  }
+}
+
+export async function updateHostMeta(hostId: string, patch: Partial<HostMeta>): Promise<Record<string, HostMeta>> {
+  const map = await getHostMetaMap();
+  const next = { ...map, [hostId]: { ...(map[hostId] || {}), ...patch } };
+  await setSetting("host_meta_v1", JSON.stringify(next));
+  return next;
 }

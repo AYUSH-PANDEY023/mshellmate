@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { useNavigation, useRouter } from "expo-router";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -10,9 +10,9 @@ import { SshKeyManagerPanel } from "@/components/SshKeyManagerPanel";
 import { LiveMetricsCard } from "@/components/LiveMetricsCard";
 import { CommandGuardPanel } from "@/components/CommandGuardPanel";
 import { analyzeCommandRisk } from "@/services/commandGuardService";
-import { disconnectSession, resizeShell, sshEmitter, writeShell } from "@/services/sshService";
+import { connectHost, disconnectSession, resizeShell, sshEmitter, startShell, writeShell } from "@/services/sshService";
 import { stopKeepAliveService } from "@/services/opsManagerService";
-import { getSetting, listSnippets, saveSnippet, setSetting } from "@/services/database";
+import { appendHostCommandHistory, getHostCommandHistory, getHostMetaMap, getSetting, listSnippets, saveSnippet, setSetting, updateHostMeta, type HostMeta } from "@/services/database";
 import { useAppStore } from "@/store/useAppStore";
 import { Button, Sheet } from "@/components/ui";
 import { useTheme } from "@/theme";
@@ -23,7 +23,7 @@ export default function TerminalScreen() {
   const { settings, hydrate: hydrateSettings } = useSettingsStore();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { sessions, activeSessionId, snippets, setActiveSession, removeSession, setSnippets, fontSize, setFontSize, theme, setTheme, fontFamily, setFontFamily, keywordRules, setKeywordRules } = useAppStore();
+  const { hosts, sessions, activeSessionId, snippets, setActiveSession, updateSession, removeSession, setSnippets, fontSize, setFontSize, theme, setTheme, fontFamily, setFontFamily, keywordRules, setKeywordRules } = useAppStore();
 
   const [streamChunk, setStreamChunk] = useState<Record<string, string>>({});
   const [immersive, setImmersive] = useState(true);
@@ -34,11 +34,105 @@ export default function TerminalScreen() {
   const [toolsTab, setToolsTab] = useState<"sessions" | "snippets" | "devops" | "keys" | "metrics" | "guard">("sessions");
   const [newTitle, setNewTitle] = useState("");
   const [newCmd, setNewCmd] = useState("");
+  const [hostMeta, setHostMeta] = useState<Record<string, HostMeta>>({});
+  const [hostHistory, setHostHistory] = useState<string[]>([]);
+  const [typedPrefix, setTypedPrefix] = useState("");
+  const lineBufRef = useRef<Record<string, string>>({});
+  const manualCloseRef = useRef<Set<string>>(new Set());
+  const startupRanRef = useRef<Set<string>>(new Set());
+  const [reconnectState, setReconnectState] = useState<Record<string, { active: boolean; attempt: number; max: number }>>({});
+  const reconnectTimerRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const [varPrompt, setVarPrompt] = useState<{ title: string; template: string; vars: string[]; values: Record<string, string> } | null>(null);
 
   const active = sessions.find((s) => s.sessionId === activeSessionId) ?? null;
+  const activeHost = useMemo(() => (active ? hosts.find((h) => h.id === active.hostId) ?? null : null), [active, hosts]);
+
+  useEffect(() => {
+    if (!active) return;
+    setTypedPrefix(lineBufRef.current[active.sessionId] ?? "");
+    void getHostCommandHistory(active.hostId).then(setHostHistory);
+  }, [active?.sessionId, active?.hostId]);
+
+  const resolveSnippetBuiltins = (raw: string) => {
+    if (!activeHost) return raw;
+    return raw
+      .replace(/\{\{host\}\}/g, activeHost.host)
+      .replace(/\{\{user\}\}/g, activeHost.username)
+      .replace(/\{\{port\}\}/g, String(activeHost.port))
+      .replace(/\{\{label\}\}/g, activeHost.label);
+  };
+
+  const executeSnippetResolved = (cmd: string) => {
+    if (!active) return;
+    const risk = analyzeCommandRisk(cmd);
+    if (risk.risky) {
+      Alert.alert("Risky Snippet", risk.reasons.join("\n") + "\n\nTip: " + risk.dryRunHint, [
+        { text: "Cancel", style: "cancel" },
+        { text: "Run Anyway", style: "destructive", onPress: () => { writeShell(active.sessionId, cmd + "\n"); setToolsOpen(false); } },
+      ]);
+    } else {
+      writeShell(active.sessionId, cmd + "\n");
+      setToolsOpen(false);
+    }
+  };
+
+  const runSnippetTemplate = (title: string, rawTemplate: string) => {
+    const withBuiltins = resolveSnippetBuiltins(rawTemplate);
+    const matches = Array.from(withBuiltins.matchAll(/\{\{ask:([^}]+)\}\}/g)).map((m) => (m[1] ?? "").trim()).filter(Boolean);
+    const uniqVars = Array.from(new Set(matches));
+    if (uniqVars.length > 0 && settings.highlighting.snippetVariablePrompts) {
+      const init: Record<string, string> = {};
+      for (const v of uniqVars) init[v] = "";
+      setVarPrompt({ title, template: withBuiltins, vars: uniqVars, values: init });
+      return;
+    }
+    executeSnippetResolved(withBuiltins);
+  };
+
+  useEffect(() => {
+    if (!active || active.status !== "connected") return;
+    if (startupRanRef.current.has(active.sessionId)) return;
+    const sidStartup = hostMeta[active.hostId]?.startupSnippetId;
+    if (!sidStartup) return;
+    const sn = snippets.find((x) => x.id === sidStartup);
+    if (!sn) return;
+    startupRanRef.current.add(active.sessionId);
+    const cmd = resolveSnippetBuiltins(sn.command);
+    if (!/\{\{ask:/.test(cmd) && !analyzeCommandRisk(cmd).risky) {
+      setTimeout(() => writeShell(active.sessionId, cmd + "\n"), 450);
+    }
+  }, [active?.sessionId, active?.status, hostMeta, snippets]);
+
+  const historyMatches = useMemo(() => {
+    const q = typedPrefix.trim().toLowerCase();
+    if (q.length < 2) return [];
+    return hostHistory.filter((h) => h.toLowerCase().startsWith(q) && h !== typedPrefix.trim()).slice(0, 5);
+  }, [hostHistory, typedPrefix]);
+
+  const handleTerminalInput = (d: string) => {
+    if (!active) return;
+    writeShell(active.sessionId, d);
+    let cur = lineBufRef.current[active.sessionId] ?? "";
+    if (d === "\r" || d === "\n") {
+      const cmd = cur.trim();
+      cur = "";
+      if (cmd && settings.security.saveCommandHistory) {
+        void appendHostCommandHistory(active.hostId, cmd).then(setHostHistory);
+      }
+    } else if (d === "\x7f" || d === "\b") {
+      cur = cur.slice(0, -1);
+    } else if (d.startsWith("\x1b")) {
+      // ignore escape sequences
+    } else {
+      cur += d.replace(/[\r\n]/g, "");
+    }
+    lineBufRef.current[active.sessionId] = cur;
+    setTypedPrefix(cur);
+  };
 
   useEffect(() => {
     void listSnippets().then(setSnippets);
+    void getHostMetaMap().then(setHostMeta);
     void hydrateSettings();
     void getSetting("terminal_theme").then((v) => { if (v && v in TERMINAL_THEMES) setTheme(v as TerminalThemeName); });
     void getSetting("terminal_font_family").then((v) => { if (v === "monospace" || v === "JetBrains Mono" || v === "Fira Code") setFontFamily(v); });
@@ -57,7 +151,44 @@ export default function TerminalScreen() {
     const sub = sshEmitter.addListener("ShellMate:Data", (ev: { sessionId: string; data: string }) => {
       setStreamChunk((prev) => ({ ...prev, [ev.sessionId]: ev.data }));
     });
-    return () => sub.remove();
+    const subClose = sshEmitter.addListener("ShellMate:Close", (ev: { sessionId: string }) => {
+      const sid = ev.sessionId;
+      if (manualCloseRef.current.has(sid)) {
+        manualCloseRef.current.delete(sid);
+        return;
+      }
+      const sess = useAppStore.getState().sessions.find((x) => x.sessionId === sid);
+      const hostCfg = sess ? useAppStore.getState().hosts.find((h) => h.id === sess.hostId) : null;
+      const connCfg = useSettingsStore.getState().settings.connection;
+      if (!sess || !hostCfg || !hostCfg.autoReconnect || !connCfg.autoReconnect) {
+        updateSession(sid, { status: "disconnected" });
+        return;
+      }
+      updateSession(sid, { status: "disconnected" });
+      setStreamChunk((prev) => ({ ...prev, [sid]: "\r\n\x1b[33m[Connection lost — auto-reconnecting...]\x1b[0m\r\n" }));
+      const attemptReconnect = (attempt: number) => {
+        if (attempt > connCfg.maxRetries) {
+          setReconnectState((prev) => ({ ...prev, [sid]: { active: false, attempt, max: connCfg.maxRetries } }));
+          updateSession(sid, { status: "error", error: "Auto-reconnect failed after max retries." });
+          return;
+        }
+        setReconnectState((prev) => ({ ...prev, [sid]: { active: true, attempt, max: connCfg.maxRetries } }));
+        const delay = Math.min(30000, connCfg.backoffSec * 1000 * Math.pow(2, attempt - 1));
+        reconnectTimerRef.current[sid] = setTimeout(async () => {
+          try {
+            await connectHost(sid, { ...hostCfg, keepAliveMs: connCfg.keepAliveSec * 1000 }, useAppStore.getState().hosts, () => Promise.resolve(true));
+            await startShell(sid, 80, 24);
+            updateSession(sid, { status: "connected", error: undefined });
+            setReconnectState((prev) => ({ ...prev, [sid]: { active: false, attempt: 0, max: connCfg.maxRetries } }));
+            setStreamChunk((prev) => ({ ...prev, [sid]: "\r\n\x1b[32m[Reconnected]\x1b[0m\r\n" }));
+          } catch {
+            attemptReconnect(attempt + 1);
+          }
+        }, delay);
+      };
+      attemptReconnect(1);
+    });
+    return () => { sub.remove(); subClose.remove(); };
   }, []);
 
   // Hide app header & bottom tab bar while terminal is active & immersive
@@ -127,6 +258,51 @@ export default function TerminalScreen() {
       </View>
 
       {active.error ? <Text style={styles.errBanner}>{active.error}</Text> : null}
+      {reconnectState[active.sessionId]?.active ? (
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "#422006", paddingHorizontal: 10, paddingVertical: 5 }}>
+          <Text style={{ color: "#FDE68A", fontSize: 11, fontWeight: "700" }}>
+            Reconnecting ({reconnectState[active.sessionId]?.attempt ?? 1}/{reconnectState[active.sessionId]?.max ?? 5})...
+          </Text>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Pressable onPress={() => {
+              clearTimeout(reconnectTimerRef.current[active.sessionId]);
+              setReconnectState((prev) => ({ ...prev, [active.sessionId]: { active: false, attempt: 0, max: 0 } }));
+            }}>
+              <Text style={{ color: "#FCA5A5", fontSize: 11, fontWeight: "700" }}>Cancel</Text>
+            </Pressable>
+            <Pressable onPress={async () => {
+              if (!activeHost) return;
+              clearTimeout(reconnectTimerRef.current[active.sessionId]);
+              try {
+                await connectHost(active.sessionId, activeHost, hosts, () => Promise.resolve(true));
+                await startShell(active.sessionId, 80, 24);
+                updateSession(active.sessionId, { status: "connected", error: undefined });
+                setReconnectState((prev) => ({ ...prev, [active.sessionId]: { active: false, attempt: 0, max: 0 } }));
+              } catch {}
+            }}>
+              <Text style={{ color: "#86EFAC", fontSize: 11, fontWeight: "700" }}>Retry Now</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+      {historyMatches.length > 0 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 30, backgroundColor: "#0B0B10", borderBottomWidth: 1, borderBottomColor: "#14141A" }} contentContainerStyle={{ gap: 6, paddingHorizontal: 8, alignItems: "center" }}>
+          {historyMatches.map((cmd, idx) => (
+            <Pressable
+              key={`${cmd}_${idx}`}
+              onPress={() => {
+                const backspaces = "\x7f".repeat(typedPrefix.length);
+                writeShell(active.sessionId, backspaces + cmd);
+                lineBufRef.current[active.sessionId] = cmd;
+                setTypedPrefix(cmd);
+              }}
+              style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: "#181824", borderWidth: 1, borderColor: "#2E2E3E" }}
+            >
+              <Text numberOfLines={1} style={{ color: "#C084FC", fontSize: 11, fontFamily: "monospace" }}>{cmd}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      ) : null}
 
       {active.status === "connecting" ? (
         <View style={styles.emptyWrap}>
@@ -143,7 +319,7 @@ export default function TerminalScreen() {
           keywordRules={keywordRules}
           searchOpen={searchOpen}
           onCloseSearch={() => setSearchOpen(false)}
-          onInput={(d) => writeShell(active.sessionId, d)}
+          onInput={handleTerminalInput}
           onResize={(c, r) => resizeShell(active.sessionId, c, r)}
           onFontSizeChange={updateFont}
         />
@@ -236,6 +412,8 @@ export default function TerminalScreen() {
                   <Text style={{ color: "#8A8F98", fontSize: 11 }}>{s.status}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity onPress={async () => {
+                  manualCloseRef.current.add(s.sessionId);
+                  clearTimeout(reconnectTimerRef.current[s.sessionId]);
                   await disconnectSession(s.sessionId);
                   removeSession(s.sessionId);
                   if (sessions.length <= 1) stopKeepAliveService();
@@ -250,33 +428,33 @@ export default function TerminalScreen() {
         {toolsTab === "snippets" ? (
           <View>
             <TextInput placeholder="Snippet title" placeholderTextColor="#64748B" value={newTitle} onChangeText={setNewTitle} style={styles.inp} />
-            <TextInput placeholder="Command (e.g. pm2 restart seraphine)" placeholderTextColor="#64748B" value={newCmd} onChangeText={setNewCmd} style={styles.inp} autoCapitalize="none" />
+            <TextInput placeholder="Cmd (supports {{host}}, {{user}}, {{ask:name}})" placeholderTextColor="#64748B" value={newCmd} onChangeText={setNewCmd} style={styles.inp} autoCapitalize="none" />
             <Button label="Save Snippet" onPress={async () => {
               if (!newTitle.trim() || !newCmd.trim()) return;
               await saveSnippet({ id: `sn_${Date.now()}`, title: newTitle.trim(), command: newCmd.trim(), category: "Custom" });
               setNewTitle(""); setNewCmd("");
               setSnippets(await listSnippets());
             }} style={{ marginBottom: 10 }} />
-            {snippets.map((sn) => (
-              <TouchableOpacity key={sn.id} style={styles.sessRow} onPress={() => {
-                  const risk = analyzeCommandRisk(sn.command);
-                  if (risk.risky) {
-                    Alert.alert("Risky Snippet", risk.reasons.join("\n") + "\n\nTip: " + risk.dryRunHint, [
-                      { text: "Cancel", style: "cancel" },
-                      { text: "Run Anyway", style: "destructive", onPress: () => { writeShell(active.sessionId, sn.command + "\n"); setToolsOpen(false); } },
-                    ]);
-                  } else {
-                    writeShell(active.sessionId, sn.command + "\n");
-                    setToolsOpen(false);
-                  }
-                }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>{sn.title}</Text>
-                  <Text style={{ color: "#8A8F98", fontFamily: "monospace", fontSize: 11 }}>{sn.command}</Text>
+            {snippets.map((sn) => {
+              const isStartup = hostMeta[active.hostId]?.startupSnippetId === sn.id;
+              return (
+                <View key={sn.id} style={styles.sessRow}>
+                  <TouchableOpacity style={{ flex: 1 }} onPress={() => runSnippetTemplate(sn.title, sn.command)}>
+                    <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>{sn.title}</Text>
+                    <Text style={{ color: "#8A8F98", fontFamily: "monospace", fontSize: 11 }}>{sn.command}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => void updateHostMeta(active.hostId, { startupSnippetId: isStartup ? null : sn.id }).then(setHostMeta)}
+                    style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: isStartup ? "#3B0764" : "#181820", marginRight: 8 }}
+                  >
+                    <Text style={{ color: isStartup ? "#E9D5FF" : "#94A3B8", fontSize: 10, fontWeight: "700" }}>{isStartup ? "Startup ✓" : "Startup"}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => runSnippetTemplate(sn.title, sn.command)}>
+                    <Text style={{ color: "#A855F7", fontWeight: "700", fontSize: 12 }}>Run</Text>
+                  </TouchableOpacity>
                 </View>
-                <Text style={{ color: "#A855F7", fontWeight: "700", fontSize: 12 }}>Run</Text>
-              </TouchableOpacity>
-            ))}
+              );
+            })}
           </View>
         ) : null}
 
@@ -307,6 +485,33 @@ export default function TerminalScreen() {
             }}
           />
         ) : null}
+      </Sheet>
+      <Sheet visible={Boolean(varPrompt)} title={varPrompt ? `Snippet: ${varPrompt.title}` : "Variables"} onClose={() => setVarPrompt(null)}>
+        {varPrompt?.vars.map((v) => (
+          <View key={v} style={{ marginBottom: 8 }}>
+            <Text style={{ color: "#94A3B8", fontSize: 11, fontFamily: "monospace", marginBottom: 4 }}>{v}</Text>
+            <TextInput
+              placeholder={`Enter ${v}`}
+              placeholderTextColor="#64748B"
+              value={varPrompt.values[v] || ""}
+              onChangeText={(txt) => setVarPrompt((prev) => prev ? { ...prev, values: { ...prev.values, [v]: txt } } : null)}
+              style={styles.inp}
+              autoCapitalize="none"
+            />
+          </View>
+        ))}
+        <Button
+          label="Run Command"
+          onPress={() => {
+            if (!varPrompt) return;
+            let resolved = varPrompt.template;
+            for (const v of varPrompt.vars) {
+              resolved = resolved.split(`{{ask:${v}}}`).join(varPrompt.values[v] || "");
+            }
+            setVarPrompt(null);
+            executeSnippetResolved(resolved);
+          }}
+        />
       </Sheet>
     </KeyboardAvoidingView>
   );
