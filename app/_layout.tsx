@@ -1,7 +1,8 @@
 import "../src/crashCatcher";
 import { ThemeProvider } from "@/theme";
-import React, { Component, useEffect, useState } from "react";
-import { Alert, NativeModules, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import React, { Component, useEffect, useRef, useState } from "react";
+import { Alert, AppState, NativeModules, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { useSettingsStore } from "@/store/useSettingsStore";
 import { Stack } from "expo-router";
 import * as LocalAuthentication from "expo-local-authentication";
 import { StatusBar } from "expo-status-bar";
@@ -29,6 +30,7 @@ class AppErrorBoundary extends Component<{ children: React.ReactNode }, { err: s
 
 export default function RootLayout() {
   const [unlocked, setUnlocked] = useState(false);
+  const bgAtRef = useRef<number>(0);
 
   const authenticate = async () => {
     try {
@@ -42,10 +44,31 @@ export default function RootLayout() {
   };
 
   useEffect(() => {
-    void authenticate();
+    void useSettingsStore.getState().hydrate().then(() => {
+      if (!useSettingsStore.getState().settings.security.biometricAppLock) {
+        setUnlocked(true);
+      } else {
+        void authenticate();
+      }
+    });
+    const sub = AppState.addEventListener("change", (next) => {
+      const sec = useSettingsStore.getState().settings.security;
+      if (!sec.biometricAppLock) return;
+      if (next === "background" || next === "inactive") {
+        bgAtRef.current = Date.now();
+      } else if (next === "active" && bgAtRef.current > 0) {
+        const elapsed = Date.now() - bgAtRef.current;
+        bgAtRef.current = 0;
+        if (elapsed >= sec.autoLockSec * 1000) {
+          setUnlocked(false);
+          void authenticate();
+        }
+      }
+    });
     NativeModules.ShellMateSsh?.getLastCrash?.().then((c: string | null) => {
       if (c) Alert.alert("Last Crash Log", c.slice(0, 1200));
     }).catch(() => {});
+    return () => sub.remove();
   }, []);
 
   if (!unlocked) {

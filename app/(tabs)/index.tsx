@@ -12,7 +12,7 @@ import { useResponsive } from "@/responsive";
 import { RADII, SPACING, TOUCH_TARGET_MIN, TYPOGRAPHY, useTheme } from "@/theme";
 import { pickSshPrivateKeyFile } from "@/utils/keyFilePicker";
 import { BRANDING } from "@/constants/branding";
-import type { AuthMethod, HostConfig } from "@/types/ssh";
+import type { AuthMethod, HostConfig, PortForwardMode, PortForwardRule } from "@/types/ssh";
 
 const ANIME_BANNER_IMG = "https://s4.anilist.co/file/anilistcdn/character/large/b124381-2gAVq76HPfL2.png";
 
@@ -27,6 +27,12 @@ export default function HostsScreen() {
   const [hostMeta, setHostMeta] = useState<Record<string, HostMeta>>({});
   const [groupInput, setGroupInput] = useState("Servers");
   const [tagsInput, setTagsInput] = useState("");
+  const [jumpHostId, setJumpHostId] = useState<string | null>(null);
+  const [portForwards, setPortForwards] = useState<PortForwardRule[]>([]);
+  const [pfMode, setPfMode] = useState<PortForwardMode>("local");
+  const [pfBindPort, setPfBindPort] = useState("");
+  const [pfDestHost, setPfDestHost] = useState("127.0.0.1");
+  const [pfDestPort, setPfDestPort] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false);
 
   const [label, setLabel] = useState("");
@@ -108,9 +114,10 @@ export default function HostsScreen() {
         ...(keyFileName ? [keyFileName] : []),
       ],
       color: colors.accentPrimary,
+      jumpHostId,
       keepAliveMs: 15000,
       autoReconnect: true,
-      portForwards: [],
+      portForwards,
       createdAt: Date.now(),
     };
     await upsertHost(item);
@@ -122,7 +129,7 @@ export default function HostsScreen() {
       if (passphrase) await SecureStorage.setSecret(SecureStorage.hostPassphraseKey(id), passphrase);
     }
     setSheetOpen(false);
-    setLabel(""); setHost(""); setPassword(""); setPrivateKey(""); setKeyFileName(""); setPassphrase(""); setGroupInput("Servers"); setTagsInput("");
+    setLabel(""); setHost(""); setPassword(""); setPrivateKey(""); setKeyFileName(""); setPassphrase(""); setGroupInput("Servers"); setTagsInput(""); setJumpHostId(null); setPortForwards([]); setPfBindPort(""); setPfDestHost("127.0.0.1"); setPfDestPort("");
     await reload();
   };
 
@@ -338,6 +345,56 @@ export default function HostsScreen() {
             <TextInput placeholder="Key Passphrase (optional)" placeholderTextColor={colors.textSecondary} style={[styles.input, { backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} value={passphrase} onChangeText={setPassphrase} secureTextEntry />
           </View>
         )}
+
+        {/* J: Jump Host (Bastion) */}
+        <Text style={{ color: colors.textSecondary, fontSize: 11, fontWeight: "700", marginBottom: 6 }}>Jump Host (Bastion)</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 38, marginBottom: SPACING.md }} contentContainerStyle={{ gap: 6 }}>
+          <Chip label="None" active={!jumpHostId} onPress={() => setJumpHostId(null)} />
+          {hosts.map((jh) => (
+            <Chip key={jh.id} label={jh.label} active={jumpHostId === jh.id} onPress={() => setJumpHostId(jh.id)} />
+          ))}
+        </ScrollView>
+
+        {/* I: Port Forwarding (Local / Remote) */}
+        <Text style={{ color: colors.textSecondary, fontSize: 11, fontWeight: "700", marginBottom: 6 }}>Port Forwarding (-L / -R)</Text>
+        <View style={{ flexDirection: "row", gap: 6, marginBottom: 6 }}>
+          <Chip label="Local (-L)" active={pfMode === "local"} onPress={() => setPfMode("local")} />
+          <Chip label="Remote (-R)" active={pfMode === "remote"} onPress={() => setPfMode("remote")} />
+          <View style={{ paddingHorizontal: 8, paddingVertical: 6, borderRadius: 8, backgroundColor: colors.bgElevated, borderWidth: 1, borderColor: colors.borderSubtle, opacity: 0.6 }}>
+            <Text style={{ color: colors.textSecondary, fontSize: 10 }}>SOCKS (-D): Unsupported in JSch</Text>
+          </View>
+        </View>
+        <View style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}>
+          <TextInput placeholder="Bind" placeholderTextColor={colors.textSecondary} keyboardType="numeric" value={pfBindPort} onChangeText={setPfBindPort} style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} />
+          <TextInput placeholder="Dest Host" placeholderTextColor={colors.textSecondary} value={pfDestHost} onChangeText={setPfDestHost} autoCapitalize="none" style={[styles.input, { flex: 2, marginBottom: 0, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} />
+          <TextInput placeholder="Dest Port" placeholderTextColor={colors.textSecondary} keyboardType="numeric" value={pfDestPort} onChangeText={setPfDestPort} style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: colors.bgElevated, borderColor: colors.borderSubtle, color: colors.textPrimary }]} />
+          <Pressable
+            onPress={() => {
+              const bp = Number(pfBindPort);
+              const dp = Number(pfDestPort);
+              if (!bp || !dp || !pfDestHost.trim()) return;
+              setPortForwards((prev) => [...prev, { id: `pf_${Date.now()}`, mode: pfMode, bindPort: bp, destHost: pfDestHost.trim(), destPort: dp }]);
+              setPfBindPort(""); setPfDestPort("");
+            }}
+            style={{ paddingHorizontal: 12, justifyContent: "center", borderRadius: 10, backgroundColor: colors.accentPrimary }}
+          >
+            <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "700" }}>Add</Text>
+          </Pressable>
+        </View>
+        {portForwards.length > 0 ? (
+          <View style={{ gap: 4, marginBottom: SPACING.md }}>
+            {portForwards.map((pf) => (
+              <View key={pf.id} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 8, borderRadius: 8, backgroundColor: colors.bgElevated, borderWidth: 1, borderColor: colors.borderSubtle }}>
+                <Text style={{ color: colors.textPrimary, fontSize: 11, fontFamily: "monospace" }}>
+                  {pf.mode === "local" ? "-L" : "-R"} {pf.bindPort} → {pf.destHost}:{pf.destPort}
+                </Text>
+                <Pressable onPress={() => setPortForwards((prev) => prev.filter((x) => x.id !== pf.id))}>
+                  <Text style={{ color: "#EF4444", fontSize: 11, fontWeight: "700" }}>Remove</Text>
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
 
         <ResponsiveRow gap={SPACING.sm}>
           <Button label="Cancel" variant="secondary" onPress={() => setSheetOpen(false)} style={{ flex: 1 }} />
