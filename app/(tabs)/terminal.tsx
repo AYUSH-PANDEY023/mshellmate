@@ -1,9 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { useNavigation } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { TerminalWebView } from "@/components/TerminalWebView";
 import { DevOpsSuitePanel } from "@/components/DevOpsSuitePanel";
+import { SshKeyManagerPanel } from "@/components/SshKeyManagerPanel";
+import { LiveMetricsCard } from "@/components/LiveMetricsCard";
+import { CommandGuardPanel } from "@/components/CommandGuardPanel";
+import { analyzeCommandRisk } from "@/services/commandGuardService";
 import { disconnectSession, resizeShell, sshEmitter, writeShell } from "@/services/sshService";
 import { stopKeepAliveService } from "@/services/opsManagerService";
 import { getSetting, listSnippets, saveSnippet, setSetting } from "@/services/database";
@@ -21,7 +25,7 @@ export default function TerminalScreen() {
   const [immersive, setImmersive] = useState(true);
   const [kbOpen, setKbOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [toolsTab, setToolsTab] = useState<"sessions" | "snippets" | "devops">("sessions");
+  const [toolsTab, setToolsTab] = useState<"sessions" | "snippets" | "devops" | "keys" | "metrics" | "guard">("sessions");
   const [newTitle, setNewTitle] = useState("");
   const [newCmd, setNewCmd] = useState("");
 
@@ -129,13 +133,20 @@ export default function TerminalScreen() {
 
       {/* Single Tools Bottom Sheet (Sessions, Snippets, Pro DevOps, Font) */}
       <Sheet visible={toolsOpen} title="Terminal Tools" onClose={() => setToolsOpen(false)}>
-        <View style={styles.sheetTabs}>
-          {(["sessions", "snippets", "devops"] as const).map((t) => (
-            <TouchableOpacity key={t} style={[styles.sheetTab, toolsTab === t && styles.sheetTabAct]} onPress={() => setToolsTab(t)}>
-              <Text style={styles.sheetTabTxt}>{t === "sessions" ? "Sessions & View" : t === "snippets" ? "Snippets" : "Pro Tools"}</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }} contentContainerStyle={{ gap: 6 }}>
+          {([
+            ["sessions", "Sessions"],
+            ["snippets", "Snippets"],
+            ["devops", "Pro Tools"],
+            ["keys", "Keys"],
+            ["metrics", "Metrics"],
+            ["guard", "Guard"],
+          ] as const).map(([t, lbl]) => (
+            <TouchableOpacity key={t} style={[styles.sheetTab, { paddingHorizontal: 12 }, toolsTab === t && styles.sheetTabAct]} onPress={() => setToolsTab(t)}>
+              <Text style={styles.sheetTabTxt}>{lbl}</Text>
             </TouchableOpacity>
           ))}
-        </View>
+        </ScrollView>
 
         {toolsTab === "sessions" ? (
           <View style={{ gap: 8 }}>
@@ -173,7 +184,18 @@ export default function TerminalScreen() {
               setSnippets(await listSnippets());
             }} style={{ marginBottom: 10 }} />
             {snippets.map((sn) => (
-              <TouchableOpacity key={sn.id} style={styles.sessRow} onPress={() => { writeShell(active.sessionId, sn.command + "\n"); setToolsOpen(false); }}>
+              <TouchableOpacity key={sn.id} style={styles.sessRow} onPress={() => {
+                  const risk = analyzeCommandRisk(sn.command);
+                  if (risk.risky) {
+                    Alert.alert("Risky Snippet", risk.reasons.join("\n") + "\n\nTip: " + risk.dryRunHint, [
+                      { text: "Cancel", style: "cancel" },
+                      { text: "Run Anyway", style: "destructive", onPress: () => { writeShell(active.sessionId, sn.command + "\n"); setToolsOpen(false); } },
+                    ]);
+                  } else {
+                    writeShell(active.sessionId, sn.command + "\n");
+                    setToolsOpen(false);
+                  }
+                }}>
                 <View style={{ flex: 1 }}>
                   <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>{sn.title}</Text>
                   <Text style={{ color: "#8A8F98", fontFamily: "monospace", fontSize: 11 }}>{sn.command}</Text>
@@ -194,6 +216,22 @@ export default function TerminalScreen() {
               }}
             />
           </View>
+        ) : null}
+        {toolsTab === "keys" ? (
+          <SshKeyManagerPanel sessionId={active.status === "connected" ? active.sessionId : null} />
+        ) : null}
+
+        {toolsTab === "metrics" ? (
+          <LiveMetricsCard sessionId={active.status === "connected" ? active.sessionId : null} />
+        ) : null}
+
+        {toolsTab === "guard" ? (
+          <CommandGuardPanel
+            onRunCommand={(cmd) => {
+              writeShell(active.sessionId, cmd + "\n");
+              setToolsOpen(false);
+            }}
+          />
         ) : null}
       </Sheet>
     </KeyboardAvoidingView>
