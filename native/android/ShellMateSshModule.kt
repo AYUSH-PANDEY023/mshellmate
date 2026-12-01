@@ -466,4 +466,51 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
             reactContext.stopService(android.content.Intent(reactContext, SshKeepAliveService::class.java))
         } catch (_: Throwable) {}
     }
+
+    @ReactMethod
+    fun encryptAesGcm(plaintext: String, passphrase: String, promise: Promise) {
+        executor.execute {
+            try {
+                val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+                val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+                val spec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 100000, 256)
+                val keyBytes = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+                val key = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key, javax.crypto.spec.GCMParameterSpec(128, iv))
+                val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+                val out = "AESGCM_V2:" +
+                    android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP) + ":" +
+                    android.util.Base64.encodeToString(iv, android.util.Base64.NO_WRAP) + ":" +
+                    android.util.Base64.encodeToString(ct, android.util.Base64.NO_WRAP)
+                promise.resolve(out)
+            } catch (e: Throwable) {
+                promise.reject("ENC_ERR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun decryptAesGcm(payload: String, passphrase: String, promise: Promise) {
+        executor.execute {
+            try {
+                val parts = payload.trim().split(":")
+                if (parts.size != 4 || parts[0] != "AESGCM_V2") {
+                    throw IllegalArgumentException("Invalid AES-GCM backup format")
+                }
+                val salt = android.util.Base64.decode(parts[1], android.util.Base64.NO_WRAP)
+                val iv = android.util.Base64.decode(parts[2], android.util.Base64.NO_WRAP)
+                val ct = android.util.Base64.decode(parts[3], android.util.Base64.NO_WRAP)
+                val spec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 100000, 256)
+                val keyBytes = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+                val key = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(javax.crypto.Cipher.DECRYPT_MODE, key, javax.crypto.spec.GCMParameterSpec(128, iv))
+                val pt = cipher.doFinal(ct)
+                promise.resolve(String(pt, Charsets.UTF_8))
+            } catch (e: Throwable) {
+                promise.reject("DEC_ERR", "Wrong passphrase or corrupted backup", e)
+            }
+        }
+    }
 }

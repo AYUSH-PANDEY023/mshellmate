@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Alert, Linking, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import {
   OFFLINE_CHEATSHEET, addCronJob, auditPortsAndFirewall, exportRedactedReport,
-  gitCommitPush, gitDiff, gitPull, gitStatus, inspectNginxAndSsl, listBackupsInDir,
+  describeCronExpr, gitBranches, gitCheckout, gitCommitPush, gitDiff, gitPull, gitStashPop, gitStashPush, gitStatus, isWriteSql, sqliteExportCsv, validateCronExpr, inspectNginxAndSsl, listBackupsInDir,
   listCronJobs, loadRemoteEnv, reloadNginx, restoreBackupFile, runSafeRescueCleanup,
   saveRemoteEnv, scanServerHogs, sqliteQuery, sqliteTables, type EnvEntry,
 } from "@/services/devToolsService";
@@ -107,6 +107,11 @@ export const DevOpsSuitePanel: React.FC<Props> = ({ sessionId, onExplainWithGemi
             <TouchableOpacity style={styles.btn} onPress={() => void run(() => gitStatus(sessionId!, repoDir))}><Text style={styles.btnTxt}>Status</Text></TouchableOpacity>
             <TouchableOpacity style={styles.btn} onPress={() => void run(() => gitDiff(sessionId!, repoDir))}><Text style={styles.btnTxt}>Diff</Text></TouchableOpacity>
             <TouchableOpacity style={styles.btn} onPress={() => void run(() => gitPull(sessionId!, repoDir))}><Text style={styles.btnTxt}>Pull</Text></TouchableOpacity>
+            <TouchableOpacity style={styles.btn} onPress={() => void run(() => gitBranches(sessionId!, repoDir))}><Text style={styles.btnTxt}>Branches</Text></TouchableOpacity>
+          </View>
+          <View style={[styles.row, { marginBottom: 8 }]}>
+            <TouchableOpacity style={styles.miniBtn} onPress={() => void run(() => gitStashPush(sessionId!, repoDir))}><Text style={styles.btnTxt}>Stash Push</Text></TouchableOpacity>
+            <TouchableOpacity style={styles.miniBtn} onPress={() => void run(() => gitStashPop(sessionId!, repoDir))}><Text style={styles.btnTxt}>Stash Pop</Text></TouchableOpacity>
           </View>
           <TextInput value={commitMsg} onChangeText={setCommitMsg} placeholder="Commit message..." placeholderTextColor="#64748B" style={styles.inp} />
           <TouchableOpacity style={[styles.btn, { backgroundColor: "#059669" }]} onPress={() => void run(() => gitCommitPush(sessionId!, repoDir, commitMsg))}><Text style={styles.btnTxt}>Commit & Push</Text></TouchableOpacity>
@@ -166,7 +171,8 @@ export const DevOpsSuitePanel: React.FC<Props> = ({ sessionId, onExplainWithGemi
           <TextInput value={sqlIn} onChangeText={setSqlIn} style={[styles.inp, { minHeight: 60 }]} multiline autoCapitalize="none" />
           <View style={styles.row}>
             <TouchableOpacity style={styles.btn} onPress={() => void run(() => sqliteTables(sessionId!, dbPath))}><Text style={styles.btnTxt}>List Tables</Text></TouchableOpacity>
-            <TouchableOpacity style={[styles.btn, { backgroundColor: "#059669" }]} onPress={() => void run(() => sqliteQuery(sessionId!, dbPath, sqlIn))}><Text style={styles.btnTxt}>Run SQL</Text></TouchableOpacity>
+            <TouchableOpacity style={[styles.btn, { backgroundColor: "#059669" }]} onPress={() => { if (isWriteSql(sqlIn)) { Alert.alert("Confirm Write SQL", sqlIn, [{ text: "Cancel", style: "cancel" }, { text: "Execute", style: "destructive", onPress: () => void run(() => sqliteQuery(sessionId!, dbPath, sqlIn)) }]); } else { void run(() => sqliteQuery(sessionId!, dbPath, sqlIn)); } }}><Text style={styles.btnTxt}>Run SQL</Text></TouchableOpacity>
+            <TouchableOpacity style={styles.btn} onPress={() => void run(() => sqliteExportCsv(sessionId!, dbPath, sqlIn))}><Text style={styles.btnTxt}>Export CSV</Text></TouchableOpacity>
           </View>
         </View>
       ) : null}
@@ -223,6 +229,7 @@ export const DevOpsSuitePanel: React.FC<Props> = ({ sessionId, onExplainWithGemi
             <TextInput value={cronSched} onChangeText={setCronSched} style={[styles.inp, { flex: 1 }]} autoCapitalize="none" />
             <TextInput value={cronCmd} onChangeText={setCronCmd} style={[styles.inp, { flex: 2 }]} autoCapitalize="none" />
           </View>
+          <Text style={{ color: validateCronExpr(cronSched) ? "#22C55E" : "#EF4444", fontSize: 11, marginBottom: 6 }}>Preview: {describeCronExpr(cronSched)}</Text>
           <TouchableOpacity style={[styles.btn, { backgroundColor: "#059669" }]} onPress={() => void run(() => addCronJob(sessionId!, cronSched, cronCmd))}><Text style={styles.btnTxt}>+ Add Cron Job</Text></TouchableOpacity>
         </View>
       ) : null}
