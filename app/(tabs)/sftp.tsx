@@ -11,6 +11,7 @@ import {
 } from "@/services/sftpService";
 import { sshEmitter } from "@/services/sshService";
 import { useAppStore } from "@/store/useAppStore";
+import { SessionSwitcherBar } from "@/components/SessionSwitcherBar";
 import { useSftpStore } from "@/store/useSftpStore";
 import { useEditorStore } from "@/store/useEditorStore";
 import type { LocalEntry, RemoteEntry } from "@/types/sftp";
@@ -170,6 +171,7 @@ export default function SftpScreen() {
 
   return (
     <View style={styles.root}>
+      <SessionSwitcherBar />
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.crumbBar}>
         <TouchableOpacity style={styles.btn} onPress={() => { const up = cwd.substring(0, cwd.lastIndexOf("/")) || "/"; void loadRemote(up); }}><Text style={styles.btnTxt}>⬆ Up</Text></TouchableOpacity>
         <Text style={styles.cwdTxt}>{cwd || "/"}</Text>

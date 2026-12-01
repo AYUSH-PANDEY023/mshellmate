@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { useAppStore } from "@/store/useAppStore";
+import { SessionSwitcherBar } from "@/components/SessionSwitcherBar";
 import { fetchPm2, fetchSnapshot, killProcess, pm2Action, pm2Logs, type Snapshot } from "@/services/monitorService";
 import {
   cpuPercents,
@@ -321,6 +322,7 @@ export default function MonitorScreen() {
         />
       }
     >
+      {sessions.filter((x) => x.status === "connected").length > 1 ? <SessionSwitcherBar /> : null}
       {/* Compact single-row header */}
       <View style={st.topRow}>
         <View style={st.hostLeft}>

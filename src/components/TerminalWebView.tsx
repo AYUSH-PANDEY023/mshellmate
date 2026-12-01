@@ -1,3 +1,4 @@
+import * as Clipboard from "expo-clipboard";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, ScrollView, StyleSheet, Text, TouchableOpacity, View, Modal, TextInput } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
@@ -45,6 +46,7 @@ export const TerminalWebView: React.FC<Props> = ({
   const webRef = useRef<WebView>(null);
   const [kbOpen, setKbOpen] = useState(false);
   const [copyText, setCopyText] = useState<string | null>(null);
+  const [selRange, setSelRange] = useState<{ start: number; end: number } | undefined>(undefined);
   const [ctrlOn, setCtrlOn] = useState(false);
   const [altOn, setAltOn] = useState(false);
 
@@ -87,6 +89,7 @@ export const TerminalWebView: React.FC<Props> = ({
   window.__openCopyMode = function() {
     window.ReactNativeWebView.postMessage(JSON.stringify({ type: "openCopy", text: dumpTermBuffer() }));
   };
+  document.addEventListener("contextmenu", function(ev) { ev.preventDefault(); return false; });
   var lpTimer = null, lpX = 0, lpY = 0;
   document.addEventListener("touchstart", function(ev) {
     if (ev.touches.length !== 1) { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } return; }
@@ -205,7 +208,8 @@ export const TerminalWebView: React.FC<Props> = ({
       />
       {kbOpen ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" style={styles.extraBar} contentContainerStyle={styles.extraContent}>
-          <TouchableOpacity style={styles.keyBtn} onPress={() => webRef.current?.injectJavaScript("window.__openCopyMode && window.__openCopyMode(); true;")}><Text style={[styles.keyText, { color: "#C084FC" }]}>Copy</Text></TouchableOpacity>
+          <TouchableOpacity style={styles.keyBtn} onPress={() => { setSelRange(undefined); webRef.current?.injectJavaScript("window.__openCopyMode && window.__openCopyMode(); true;"); }}><Text style={[styles.keyText, { color: "#C084FC" }]}>Copy</Text></TouchableOpacity>
+          <TouchableOpacity style={styles.keyBtn} onPress={async () => { const clip = await Clipboard.getStringAsync(); if (clip) onInput(clip); }}><Text style={[styles.keyText, { color: "#22C55E" }]}>Paste</Text></TouchableOpacity>
           {EXTRA_KEYS.map((k) => {
             const active = (k.seq === "__CTRL__" && ctrlOn) || (k.seq === "__ALT__" && altOn);
             return (
@@ -226,18 +230,49 @@ export const TerminalWebView: React.FC<Props> = ({
       ) : null}
     
       <Modal visible={copyText !== null} animationType="fade" transparent onRequestClose={() => setCopyText(null)}>
-        <View style={{ flex: 1, backgroundColor: "rgba(5,5,7,0.95)", padding: 14, paddingTop: 42 }}>
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-            <Text style={{ color: "#F8FAFC", fontSize: 14, fontWeight: "700" }}>Select & Copy Output</Text>
-            <TouchableOpacity onPress={() => setCopyText(null)} style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, backgroundColor: "#1B1B22" }}>
-              <Text style={{ color: "#C084FC", fontSize: 12, fontWeight: "700" }}>Done</Text>
+        <View style={{ flex: 1, backgroundColor: "rgba(5,5,7,0.96)", padding: 14, paddingTop: 42 }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 6 }}>
+            <Text style={{ color: "#F8FAFC", fontSize: 14, fontWeight: "700", flex: 1 }}>Select & Copy</Text>
+            <TouchableOpacity
+              onPress={() => {
+                const len = (copyText ?? "").length;
+                setSelRange({ start: 0, end: len });
+              }}
+              style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 6, backgroundColor: "#1B1B22" }}
+            >
+              <Text style={{ color: "#E2E8F0", fontSize: 11, fontWeight: "700" }}>Select All</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={async () => {
+                await Clipboard.setStringAsync(copyText ?? "");
+                setCopyText(null);
+              }}
+              style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 6, backgroundColor: "#A855F7" }}
+            >
+              <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "700" }}>Copy All</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={async () => {
+                const clip = await Clipboard.getStringAsync();
+                if (clip) onInput(clip);
+                setCopyText(null);
+              }}
+              style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 6, backgroundColor: "#1B1B22" }}
+            >
+              <Text style={{ color: "#22C55E", fontSize: 11, fontWeight: "700" }}>Paste</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setCopyText(null)} style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 6, backgroundColor: "#1B1B22" }}>
+              <Text style={{ color: "#C084FC", fontSize: 11, fontWeight: "700" }}>Done</Text>
             </TouchableOpacity>
           </View>
-          <Text style={{ color: "#8A8F98", fontSize: 11, marginBottom: 8 }}>Long-press any word below to Copy or Select All.</Text>
+          <Text style={{ color: "#8A8F98", fontSize: 11, marginBottom: 8 }}>Long-press any word to drag handles, or tap Select All / Copy All.</Text>
           <TextInput
             multiline
             editable={false}
             scrollEnabled
+            selectTextOnFocus
+            selection={selRange}
+            onSelectionChange={(e) => setSelRange(e.nativeEvent.selection)}
             value={copyText ?? ""}
             style={{
               flex: 1,

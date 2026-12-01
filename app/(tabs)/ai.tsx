@@ -10,6 +10,7 @@ import { upsertHost, listHosts } from "@/services/database";
 import { DevOpsSuitePanel } from "@/components/DevOpsSuitePanel";
 import { BRANDING } from "@/constants/branding";
 import { useAppStore } from "@/store/useAppStore";
+import { SessionSwitcherBar } from "@/components/SessionSwitcherBar";
 import { useEditorStore } from "@/store/useEditorStore";
 
 export default function AiAndOpsScreen() {
@@ -114,6 +115,7 @@ export default function AiAndOpsScreen() {
 
   return (
     <View style={styles.root}>
+      <SessionSwitcherBar />
       <View style={styles.topTabs}>
         {(["ai", "pro", "settings"] as const).map((t) => (
           <TouchableOpacity key={t} style={[styles.topTab, tab === t && styles.topTabAct]} onPress={() => setTab(t)}>
