@@ -41,6 +41,22 @@ export interface AgentApprovalRequest {
   diff?: DiffLine[];
 }
 
+export interface AgentSessionContext {
+  geminiContents: any[];
+  openAiMessages: any[];
+}
+
+export function createEmptyAgentContext(): AgentSessionContext {
+  return { geminiContents: [], openAiMessages: [] };
+}
+
+function trimContext(ctx: AgentSessionContext): AgentSessionContext {
+  const g = ctx.geminiContents.slice(-24);
+  const sys = ctx.openAiMessages.filter((m) => m.role === "system").slice(0, 1);
+  const rest = ctx.openAiMessages.filter((m) => m.role !== "system").slice(-24);
+  return { geminiContents: g, openAiMessages: [...sys, ...rest] };
+}
+
 export interface AgentCallbacks {
   onStep: (step: AgentStep) => void;
   onUpdateStep: (id: string, patch: Partial<AgentStep>) => void;
@@ -301,8 +317,9 @@ export async function runAutonomousAgent(params: {
   config: AgentConfig;
   callbacks: AgentCallbacks;
   signal?: AbortSignal;
-}): Promise<{ finalSummary: string; stepsExecuted: number; editsMade: number }> {
-  const { sessionId, goal, config, callbacks, signal } = params;
+  priorContext?: AgentSessionContext;
+}): Promise<{ finalSummary: string; stepsExecuted: number; editsMade: number; context: AgentSessionContext }> {
+  const { sessionId, goal, config, callbacks, signal, priorContext } = params;
   const maxSteps = Math.min(25, Math.max(4, config.maxSteps ?? 18));
   const ws = (config.workspaceDir || "~").trim() || "~";
 
@@ -317,9 +334,14 @@ export async function runAutonomousAgent(params: {
 
   const systemPrompt = buildSystemPrompt(ws);
   const safeGoal = redactSecrets(goal.trim());
-  const geminiContents: any[] = [{ role: "user", parts: [{ text: safeGoal }] }];
+  const geminiContents: any[] = [
+    ...(priorContext?.geminiContents || []),
+    { role: "user", parts: [{ text: safeGoal }] },
+  ];
+  const priorOa = (priorContext?.openAiMessages || []).filter((m) => m.role !== "system");
   const openAiMessages: any[] = [
     { role: "system", content: systemPrompt },
+    ...priorOa,
     { role: "user", content: safeGoal },
   ];
 
@@ -558,5 +580,5 @@ export async function runAutonomousAgent(params: {
     callbacks.onStep({ id: mkId("cap"), ts: Date.now(), kind: "status", title: finalSummary, status: "warn" });
   }
 
-  return { finalSummary, stepsExecuted, editsMade };
+  return { finalSummary, stepsExecuted, editsMade, context: trimContext({ geminiContents, openAiMessages }) };
 }

@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import {
+  createEmptyAgentContext,
   getAgentCredentials,
   rollbackAgentSnapshot,
   runAutonomousAgent,
@@ -19,8 +20,15 @@ import {
   type AgentApprovalRequest,
   type AgentExecutionMode,
   type AgentProvider,
+  type AgentSessionContext,
   type AgentStep,
 } from "@/services/agentService";
+import {
+  deleteAgentSession,
+  listAgentSessions,
+  saveAgentSession,
+  type SavedAgentSession,
+} from "@/services/agentHistoryService";
 
 interface Props {
   sessionId: string | null;
@@ -42,6 +50,12 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [baseUrlInput, setBaseUrlInput] = useState("https://api.openai.com/v1");
 
+  const [threadId, setThreadId] = useState<string>(() => `ag_${Date.now()}`);
+  const [threadTitle, setThreadTitle] = useState<string>("");
+  const [agentCtx, setAgentCtx] = useState<AgentSessionContext>(createEmptyAgentContext);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyList, setHistoryList] = useState<SavedAgentSession[]>([]);
+
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<AgentStep[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -51,6 +65,16 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
   const abortRef = useRef<AbortController | null>(null);
   const approvalResolverRef = useRef<((ok: boolean) => void) | null>(null);
   const scrollRef = useRef<ScrollView | null>(null);
+  const latestStepsRef = useRef<AgentStep[]>([]);
+  const latestSnapRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    latestStepsRef.current = steps;
+  }, [steps]);
+
+  useEffect(() => {
+    latestSnapRef.current = snapshotTag;
+  }, [snapshotTag]);
 
   useEffect(() => {
     void (async () => {
@@ -61,6 +85,44 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
       setModel(provider === "gemini" ? GEMINI_MODELS[0] : OPENAI_MODELS[0]);
     })();
   }, [provider]);
+
+  const refreshHistory = async () => {
+    try {
+      const list = await listAgentSessions(20);
+      setHistoryList(list);
+    } catch {
+      setHistoryList([]);
+    }
+  };
+
+  const toggleHistory = () => {
+    const next = !showHistory;
+    setShowHistory(next);
+    if (next) void refreshHistory();
+  };
+
+  const startNewThread = () => {
+    if (running) return;
+    setThreadId(`ag_${Date.now()}`);
+    setThreadTitle("");
+    setAgentCtx(createEmptyAgentContext());
+    setSteps([]);
+    setSnapshotTag(null);
+    setShowHistory(false);
+  };
+
+  const loadHistorySession = (item: SavedAgentSession) => {
+    if (running) return;
+    setThreadId(item.id);
+    setThreadTitle(item.title);
+    setWorkspaceDir(item.workspaceDir);
+    setProvider(item.provider);
+    setModel(item.model);
+    setSteps(item.steps);
+    setAgentCtx(item.context || createEmptyAgentContext());
+    setSnapshotTag(item.snapshotTag);
+    setShowHistory(false);
+  };
 
   const handleSaveAuth = async () => {
     if (!apiKeyInput.trim()) {
@@ -117,22 +179,27 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
       return;
     }
 
+    const activeTitle = threadTitle || task.slice(0, 80);
+    if (!threadTitle) setThreadTitle(activeTitle);
+    setGoal("");
+    setShowHistory(false);
+
     const ac = new AbortController();
     abortRef.current = ac;
     setRunning(true);
-    setSnapshotTag(null);
-    setSteps([
-      {
-        id: `user_${Date.now()}`,
-        ts: Date.now(),
-        kind: "status",
-        title: `Task: ${task}`,
-        status: "ok",
-      },
-    ]);
 
+    const userStep: AgentStep = {
+      id: `user_${Date.now()}`,
+      ts: Date.now(),
+      kind: "status",
+      title: `Task: ${task}`,
+      status: "ok",
+    };
+    setSteps((prev) => [...prev, userStep]);
+
+    let nextCtx = agentCtx;
     try {
-      await runAutonomousAgent({
+      const result = await runAutonomousAgent({
         sessionId,
         goal: task,
         config: {
@@ -142,6 +209,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
           workspaceDir,
           customBaseUrl: provider === "openai" ? baseUrlInput : undefined,
         },
+        priorContext: agentCtx,
         signal: ac.signal,
         callbacks: {
           onStep: (s) => {
@@ -160,6 +228,8 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
             }),
         },
       });
+      nextCtx = result.context;
+      setAgentCtx(nextCtx);
     } catch (err: any) {
       setSteps((prev) => [
         ...prev,
@@ -177,6 +247,22 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
       abortRef.current = null;
       approvalResolverRef.current = null;
       setPendingApproval(null);
+
+      // Persist session in SQLite for reload / multi-turn continuation
+      setTimeout(() => {
+        void saveAgentSession({
+          id: threadId,
+          hostLabel: hostLabel || "VPS",
+          workspaceDir,
+          provider,
+          model,
+          title: activeTitle,
+          steps: latestStepsRef.current,
+          context: nextCtx,
+          snapshotTag: latestSnapRef.current,
+          updatedAt: Date.now(),
+        }).catch(() => {});
+      }, 120);
     }
   };
 
@@ -198,9 +284,17 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
             <Ionicons name="sparkles-outline" size={18} color="#7C3AED" />
             <Text style={styles.title}>VPS Coding Agent</Text>
           </View>
-          <View style={[styles.statusBadge, { borderColor: sessionId ? "#22C55E" : "#EF4444" }]}>
-            <View style={[styles.dot, { backgroundColor: sessionId ? "#22C55E" : "#EF4444" }]} />
-            <Text style={styles.statusTxt}>{sessionId ? hostLabel || "Connected" : "Disconnected"}</Text>
+          <View style={styles.headerActions}>
+            <TouchableOpacity style={styles.iconBtn} onPress={toggleHistory} disabled={running}>
+              <Ionicons name="time-outline" size={16} color={showHistory ? "#C4B5FD" : "#94A3B8"} />
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.iconBtn} onPress={startNewThread} disabled={running}>
+              <Ionicons name="add-circle-outline" size={16} color="#94A3B8" />
+            </TouchableOpacity>
+            <View style={[styles.statusBadge, { borderColor: sessionId ? "#22C55E" : "#EF4444" }]}>
+              <View style={[styles.dot, { backgroundColor: sessionId ? "#22C55E" : "#EF4444" }]} />
+              <Text style={styles.statusTxt}>{sessionId ? hostLabel || "Connected" : "Offline"}</Text>
+            </View>
           </View>
         </View>
 
@@ -255,6 +349,41 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
           ) : null}
         </View>
       </View>
+
+      {/* Saved Session History Drawer */}
+      {showHistory ? (
+        <View style={styles.historyCard}>
+          <View style={styles.headerRow}>
+            <Text style={styles.authTitle}>Recent Agent Runs</Text>
+            <TouchableOpacity onPress={() => setShowHistory(false)}>
+              <Ionicons name="close-outline" size={18} color="#94A3B8" />
+            </TouchableOpacity>
+          </View>
+          {historyList.length === 0 ? (
+            <Text style={styles.authSub}>No saved agent runs yet.</Text>
+          ) : (
+            <ScrollView style={{ maxHeight: 200 }}>
+              {historyList.map((h) => (
+                <View key={h.id} style={styles.histRow}>
+                  <TouchableOpacity style={{ flex: 1 }} onPress={() => loadHistorySession(h)}>
+                    <Text style={styles.stepTitle} numberOfLines={1}>{h.title}</Text>
+                    <Text style={styles.histMeta}>{h.hostLabel} • {h.workspaceDir} • {h.steps.length} steps</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.iconBtn}
+                    onPress={async () => {
+                      await deleteAgentSession(h.id);
+                      await refreshHistory();
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={15} color="#EF4444" />
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+        </View>
+      ) : null}
 
       {/* Provider Sign-In / API Key Card */}
       {showAuthCard || !hasKey ? (
@@ -427,7 +556,13 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
         <TextInput
           value={goal}
           onChangeText={setGoal}
-          placeholder={sessionId ? "Tell the agent what to build, fix, test & restart..." : "Connect to a VPS host first..."}
+          placeholder={
+            !sessionId
+              ? "Connect to a VPS host first..."
+              : steps.length > 0
+              ? "Send a follow-up instruction in this session..."
+              : "Tell the agent what to build, fix, test & restart..."
+          }
           placeholderTextColor="#64748B"
           style={styles.goalInput}
           multiline
@@ -458,6 +593,8 @@ const styles = StyleSheet.create({
   card: { backgroundColor: "#0B0B0F", borderRadius: 16, padding: 12, borderWidth: 1, borderColor: "#1E1E24", marginBottom: 10 },
   headerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 },
   headerLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 6 },
+  iconBtn: { width: 32, height: 32, borderRadius: 8, backgroundColor: "#121218", borderWidth: 1, borderColor: "#262630", justifyContent: "center", alignItems: "center" },
   title: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
   statusBadge: { flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
   dot: { width: 7, height: 7, borderRadius: 4 },
@@ -471,6 +608,9 @@ const styles = StyleSheet.create({
   cwdInput: { flex: 1, color: "#FFFFFF", fontSize: 13, fontFamily: "monospace", paddingVertical: 2 },
   rollbackBtn: { flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1, borderColor: "#F59E0B", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
   rollbackTxt: { color: "#F59E0B", fontSize: 11, fontWeight: "700" },
+  historyCard: { backgroundColor: "#0B0B0F", borderRadius: 16, padding: 12, borderWidth: 1, borderColor: "#262630", marginBottom: 10 },
+  histRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, borderTopWidth: 1, borderTopColor: "#1E1E24" },
+  histMeta: { color: "#94A3B8", fontSize: 11, marginTop: 2 },
   authCard: { backgroundColor: "#0B0B0F", borderRadius: 16, padding: 12, borderWidth: 1, borderColor: "#7C3AED", marginBottom: 10 },
   authTitle: { color: "#FFFFFF", fontSize: 14, fontWeight: "700", marginBottom: 4 },
   authSub: { color: "#94A3B8", fontSize: 12, marginBottom: 8 },
