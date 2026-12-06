@@ -1,0 +1,506 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Linking,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import {
+  getAgentCredentials,
+  rollbackAgentSnapshot,
+  runAutonomousAgent,
+  saveAgentCredentials,
+  type AgentApprovalRequest,
+  type AgentExecutionMode,
+  type AgentProvider,
+  type AgentStep,
+} from "@/services/agentService";
+
+interface Props {
+  sessionId: string | null;
+  hostLabel?: string;
+}
+
+const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-pro"] as const;
+const OPENAI_MODELS = ["gpt-4.1-mini", "gpt-4.1", "o4-mini"] as const;
+
+export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
+  const [provider, setProvider] = useState<AgentProvider>("gemini");
+  const [model, setModel] = useState<string>("gemini-2.5-flash");
+  const [mode, setMode] = useState<AgentExecutionMode>("review");
+  const [workspaceDir, setWorkspaceDir] = useState("~");
+  const [goal, setGoal] = useState("");
+
+  const [hasKey, setHasKey] = useState(false);
+  const [showAuthCard, setShowAuthCard] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [baseUrlInput, setBaseUrlInput] = useState("https://api.openai.com/v1");
+
+  const [running, setRunning] = useState(false);
+  const [steps, setSteps] = useState<AgentStep[]>([]);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [pendingApproval, setPendingApproval] = useState<AgentApprovalRequest | null>(null);
+  const [snapshotTag, setSnapshotTag] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const approvalResolverRef = useRef<((ok: boolean) => void) | null>(null);
+  const scrollRef = useRef<ScrollView | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      const c = await getAgentCredentials(provider);
+      setHasKey(Boolean(c.apiKey));
+      setApiKeyInput(c.apiKey);
+      if (provider === "openai") setBaseUrlInput(c.baseUrl);
+      setModel(provider === "gemini" ? GEMINI_MODELS[0] : OPENAI_MODELS[0]);
+    })();
+  }, [provider]);
+
+  const handleSaveAuth = async () => {
+    if (!apiKeyInput.trim()) {
+      Alert.alert("API Key Required", "Paste your API key first.");
+      return;
+    }
+    await saveAgentCredentials(provider, apiKeyInput.trim(), provider === "openai" ? baseUrlInput.trim() : undefined);
+    setHasKey(true);
+    setShowAuthCard(false);
+    Alert.alert("Connected", `${provider === "gemini" ? "Google Gemini" : "OpenAI"} credentials saved in Android Keystore.`);
+  };
+
+  const resolveApproval = (decision: boolean) => {
+    const fn = approvalResolverRef.current;
+    approvalResolverRef.current = null;
+    setPendingApproval(null);
+    fn?.(decision);
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+    resolveApproval(false);
+  };
+
+  const handleRollback = async () => {
+    if (!sessionId || !snapshotTag) return;
+    Alert.alert(
+      "Rollback Changes?",
+      `Reset workspace "${workspaceDir}" back to snapshot ${snapshotTag}?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Rollback",
+          style: "destructive",
+          onPress: async () => {
+            const r = await rollbackAgentSnapshot(sessionId, workspaceDir, snapshotTag);
+            Alert.alert(r.ok ? "Rolled Back" : "Rollback Failed", r.output || (r.ok ? "Workspace restored." : "Error"));
+            if (r.ok) setSnapshotTag(null);
+          },
+        },
+      ]
+    );
+  };
+
+  const handleStartAgent = async (customGoal?: string) => {
+    const task = (customGoal ?? goal).trim();
+    if (!task) return;
+    if (!sessionId) {
+      Alert.alert("VPS Not Connected", "Connect to a host from the Hosts tab first.");
+      return;
+    }
+    if (!hasKey) {
+      setShowAuthCard(true);
+      return;
+    }
+
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setRunning(true);
+    setSnapshotTag(null);
+    setSteps([
+      {
+        id: `user_${Date.now()}`,
+        ts: Date.now(),
+        kind: "status",
+        title: `Task: ${task}`,
+        status: "ok",
+      },
+    ]);
+
+    try {
+      await runAutonomousAgent({
+        sessionId,
+        goal: task,
+        config: {
+          provider,
+          model,
+          mode,
+          workspaceDir,
+          customBaseUrl: provider === "openai" ? baseUrlInput : undefined,
+        },
+        signal: ac.signal,
+        callbacks: {
+          onStep: (s) => {
+            setSteps((prev) => [...prev, s]);
+            setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+          },
+          onUpdateStep: (id, patch) => {
+            setSteps((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+          },
+          onRollbackAvailable: (tag) => setSnapshotTag(tag),
+          onRequestApproval: (req) =>
+            new Promise<boolean>((resolve) => {
+              approvalResolverRef.current = resolve;
+              setPendingApproval(req);
+              setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+            }),
+        },
+      });
+    } catch (err: any) {
+      setSteps((prev) => [
+        ...prev,
+        {
+          id: `err_${Date.now()}`,
+          ts: Date.now(),
+          kind: "error",
+          title: "Agent Stopped",
+          detail: err?.message || "Execution failed",
+          status: "error",
+        },
+      ]);
+    } finally {
+      setRunning(false);
+      abortRef.current = null;
+      approvalResolverRef.current = null;
+      setPendingApproval(null);
+    }
+  };
+
+  const cycleModel = () => {
+    const list = provider === "gemini" ? GEMINI_MODELS : OPENAI_MODELS;
+    const idx = list.indexOf(model as never);
+    setModel(list[(idx + 1) % list.length] ?? list[0]);
+  };
+
+  const statusColor = (st: AgentStep["status"]) =>
+    st === "ok" ? "#22C55E" : st === "warn" ? "#F59E0B" : st === "error" ? "#EF4444" : "#7C3AED";
+
+  return (
+    <View style={styles.root}>
+      {/* Connection & Provider Header Card */}
+      <View style={styles.card}>
+        <View style={styles.headerRow}>
+          <View style={styles.headerLeft}>
+            <Ionicons name="sparkles-outline" size={18} color="#7C3AED" />
+            <Text style={styles.title}>VPS Coding Agent</Text>
+          </View>
+          <View style={[styles.statusBadge, { borderColor: sessionId ? "#22C55E" : "#EF4444" }]}>
+            <View style={[styles.dot, { backgroundColor: sessionId ? "#22C55E" : "#EF4444" }]} />
+            <Text style={styles.statusTxt}>{sessionId ? hostLabel || "Connected" : "Disconnected"}</Text>
+          </View>
+        </View>
+
+        <View style={styles.controlsRow}>
+          <TouchableOpacity
+            style={styles.pill}
+            onPress={() => setProvider(provider === "gemini" ? "openai" : "gemini")}
+            disabled={running}
+          >
+            <Ionicons name="logo-google" size={14} color="#E2E8F0" />
+            <Text style={styles.pillTxt}>{provider === "gemini" ? "Google Gemini" : "OpenAI / Codex"}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.pill} onPress={cycleModel} disabled={running}>
+            <Ionicons name="hardware-chip-outline" size={14} color="#C4B5FD" />
+            <Text style={styles.pillTxt}>{model}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.pill, mode === "auto" && styles.pillAuto]}
+            onPress={() => setMode(mode === "review" ? "auto" : "review")}
+            disabled={running}
+          >
+            <Ionicons name={mode === "auto" ? "flash-outline" : "shield-checkmark-outline"} size={14} color="#FFF" />
+            <Text style={styles.pillTxt}>{mode === "auto" ? "Full-Auto" : "Review Mode"}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.pill} onPress={() => setShowAuthCard(!showAuthCard)}>
+            <Ionicons name={hasKey ? "key-outline" : "log-in-outline"} size={14} color={hasKey ? "#22C55E" : "#F59E0B"} />
+            <Text style={styles.pillTxt}>{hasKey ? "Auth OK" : "Sign In"}</Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.cwdRow}>
+          <Ionicons name="folder-open-outline" size={16} color="#94A3B8" />
+          <Text style={styles.cwdLbl}>Workspace:</Text>
+          <TextInput
+            value={workspaceDir}
+            onChangeText={setWorkspaceDir}
+            placeholder="~/project"
+            placeholderTextColor="#64748B"
+            style={styles.cwdInput}
+            editable={!running}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          {snapshotTag ? (
+            <TouchableOpacity style={styles.rollbackBtn} onPress={() => void handleRollback()} disabled={running}>
+              <Ionicons name="arrow-undo-outline" size={14} color="#F59E0B" />
+              <Text style={styles.rollbackTxt}>Rollback</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      </View>
+
+      {/* Provider Sign-In / API Key Card */}
+      {showAuthCard || !hasKey ? (
+        <View style={styles.authCard}>
+          <Text style={styles.authTitle}>
+            {provider === "gemini" ? "Connect Google Gemini Agent" : "Connect OpenAI / Codex Agent"}
+          </Text>
+          <Text style={styles.authSub}>
+            {provider === "gemini"
+              ? "Sign in with Google AI Studio to get a free or pro Gemini API key (stored in Android Keystore)."
+              : "Paste your OpenAI or OpenAI-compatible API key & base URL."}
+          </Text>
+          {provider === "gemini" ? (
+            <TouchableOpacity
+              style={styles.linkBtn}
+              onPress={() => void Linking.openURL("https://aistudio.google.com/apikey")}
+            >
+              <Ionicons name="open-outline" size={15} color="#C4B5FD" />
+              <Text style={styles.linkTxt}>Sign in & Get Google Gemini Key</Text>
+            </TouchableOpacity>
+          ) : (
+            <TextInput
+              value={baseUrlInput}
+              onChangeText={setBaseUrlInput}
+              placeholder="https://api.openai.com/v1"
+              placeholderTextColor="#64748B"
+              style={styles.input}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          )}
+          <TextInput
+            value={apiKeyInput}
+            onChangeText={setApiKeyInput}
+            placeholder={provider === "gemini" ? "AIza..." : "sk-..."}
+            placeholderTextColor="#64748B"
+            secureTextEntry
+            style={styles.input}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <TouchableOpacity style={styles.primaryBtn} onPress={() => void handleSaveAuth()}>
+            <Ionicons name="checkmark-circle-outline" size={16} color="#FFF" />
+            <Text style={styles.primaryTxt}>Save & Connect</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {/* Quick Prompts */}
+      {steps.length === 0 && !running ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsScroll}>
+          {[
+            "Find and fix TypeScript build errors, then run tests",
+            "Check PM2 logs, diagnose latest crash, fix & restart",
+            "Inspect repo structure and suggest top 3 improvements",
+          ].map((q) => (
+            <TouchableOpacity key={q} style={styles.chip} onPress={() => setGoal(q)}>
+              <Text style={styles.chipTxt}>{q}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      ) : null}
+
+      {/* Live Timeline */}
+      <ScrollView ref={scrollRef} style={styles.timeline} contentContainerStyle={{ paddingBottom: 16 }}>
+        {steps.map((s) => {
+          const isOpen = expanded[s.id] ?? (s.kind === "summary" || s.status === "error");
+          return (
+            <TouchableOpacity
+              key={s.id}
+              activeOpacity={0.85}
+              style={[styles.stepCard, { borderLeftColor: statusColor(s.status) }]}
+              onPress={() => setExpanded((p) => ({ ...p, [s.id]: !isOpen }))}
+            >
+              <View style={styles.stepHdr}>
+                {s.status === "running" ? (
+                  <ActivityIndicator size="small" color="#7C3AED" />
+                ) : (
+                  <Ionicons
+                    name={
+                      s.kind === "summary"
+                        ? "checkmark-done-outline"
+                        : s.status === "error"
+                        ? "alert-circle-outline"
+                        : s.status === "warn"
+                        ? "warning-outline"
+                        : "terminal-outline"
+                    }
+                    size={16}
+                    color={statusColor(s.status)}
+                  />
+                )}
+                <Text style={styles.stepTitle} numberOfLines={2}>
+                  {s.title}
+                </Text>
+                {typeof s.exitCode === "number" ? (
+                  <Text style={[styles.exitPill, { color: s.exitCode === 0 ? "#22C55E" : "#EF4444" }]}>
+                    exit {s.exitCode}
+                  </Text>
+                ) : null}
+              </View>
+
+              {isOpen && s.detail ? <Text style={styles.stepDetail}>{s.detail}</Text> : null}
+              {isOpen && s.diff && s.diff.length > 0 ? (
+                <View style={styles.diffWrap}>
+                  {s.diff.slice(0, 40).map((dl, idx) => (
+                    <Text
+                      key={idx}
+                      style={[
+                        styles.diffLine,
+                        dl.type === "add" && styles.diffAdd,
+                        dl.type === "del" && styles.diffDel,
+                      ]}
+                    >
+                      {dl.type === "add" ? "+ " : dl.type === "del" ? "- " : "  "}
+                      {dl.text}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+            </TouchableOpacity>
+          );
+        })}
+
+        {/* Inline Approval Card */}
+        {pendingApproval ? (
+          <View style={[styles.approvalCard, pendingApproval.riskLevel === "critical" && { borderColor: "#EF4444" }]}>
+            <View style={styles.stepHdr}>
+              <Ionicons
+                name={pendingApproval.riskLevel === "critical" ? "shield-outline" : "hand-left-outline"}
+                size={18}
+                color={pendingApproval.riskLevel === "critical" ? "#EF4444" : "#F59E0B"}
+              />
+              <Text style={styles.approvalTitle}>{pendingApproval.title}</Text>
+            </View>
+            {pendingApproval.command ? <Text style={styles.cmdPreview}>{pendingApproval.command}</Text> : null}
+            {pendingApproval.riskReasons.length > 0 ? (
+              <Text style={styles.riskTxt}>{pendingApproval.riskReasons.join("\n")}</Text>
+            ) : null}
+            {pendingApproval.diff && pendingApproval.diff.length > 0 ? (
+              <View style={styles.diffWrap}>
+                {pendingApproval.diff.slice(0, 30).map((dl, idx) => (
+                  <Text
+                    key={idx}
+                    style={[styles.diffLine, dl.type === "add" && styles.diffAdd, dl.type === "del" && styles.diffDel]}
+                  >
+                    {dl.type === "add" ? "+ " : dl.type === "del" ? "- " : "  "}
+                    {dl.text}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            <View style={styles.approvalActions}>
+              <TouchableOpacity style={styles.rejectBtn} onPress={() => resolveApproval(false)}>
+                <Text style={styles.primaryTxt}>Reject</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.approveBtn, pendingApproval.riskLevel === "critical" && { backgroundColor: "#DC2626" }]}
+                onPress={() => resolveApproval(true)}
+              >
+                <Text style={styles.primaryTxt}>Approve & Run</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
+      </ScrollView>
+
+      {/* Command Prompt Input Bar */}
+      <View style={styles.composer}>
+        <TextInput
+          value={goal}
+          onChangeText={setGoal}
+          placeholder={sessionId ? "Tell the agent what to build, fix, test & restart..." : "Connect to a VPS host first..."}
+          placeholderTextColor="#64748B"
+          style={styles.goalInput}
+          multiline
+          editable={!running}
+        />
+        {running ? (
+          <TouchableOpacity style={styles.stopBtn} onPress={handleStop}>
+            <Ionicons name="stop-circle-outline" size={20} color="#FFF" />
+            <Text style={styles.primaryTxt}>Stop</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={[styles.runBtn, (!sessionId || !goal.trim()) && { opacity: 0.45 }]}
+            onPress={() => void handleStartAgent()}
+            disabled={!sessionId || !goal.trim()}
+          >
+            <Ionicons name="play-outline" size={18} color="#FFF" />
+            <Text style={styles.primaryTxt}>Run</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  card: { backgroundColor: "#0B0B0F", borderRadius: 16, padding: 12, borderWidth: 1, borderColor: "#1E1E24", marginBottom: 10 },
+  headerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 },
+  headerLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
+  title: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
+  statusBadge: { flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  statusTxt: { color: "#E2E8F0", fontSize: 11, fontWeight: "600" },
+  controlsRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 10 },
+  pill: { flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: "#121218", borderWidth: 1, borderColor: "#262630", paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10 },
+  pillAuto: { backgroundColor: "#7C3AED", borderColor: "#7C3AED" },
+  pillTxt: { color: "#F8FAFC", fontSize: 12, fontWeight: "600" },
+  cwdRow: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: "#050507", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, borderWidth: 1, borderColor: "#1E1E24" },
+  cwdLbl: { color: "#94A3B8", fontSize: 12, fontWeight: "600" },
+  cwdInput: { flex: 1, color: "#FFFFFF", fontSize: 13, fontFamily: "monospace", paddingVertical: 2 },
+  rollbackBtn: { flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1, borderColor: "#F59E0B", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
+  rollbackTxt: { color: "#F59E0B", fontSize: 11, fontWeight: "700" },
+  authCard: { backgroundColor: "#0B0B0F", borderRadius: 16, padding: 12, borderWidth: 1, borderColor: "#7C3AED", marginBottom: 10 },
+  authTitle: { color: "#FFFFFF", fontSize: 14, fontWeight: "700", marginBottom: 4 },
+  authSub: { color: "#94A3B8", fontSize: 12, marginBottom: 8 },
+  linkBtn: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 8 },
+  linkTxt: { color: "#C4B5FD", fontSize: 12, fontWeight: "700" },
+  input: { backgroundColor: "#050507", color: "#FFFFFF", borderRadius: 10, padding: 10, marginBottom: 8, borderWidth: 1, borderColor: "#1E1E24", fontSize: 13 },
+  primaryBtn: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 6, backgroundColor: "#7C3AED", minHeight: 44, borderRadius: 12 },
+  primaryTxt: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  chipsScroll: { maxHeight: 42, marginBottom: 8 },
+  chip: { backgroundColor: "#0B0B0F", borderWidth: 1, borderColor: "#1E1E24", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, marginRight: 8, justifyContent: "center" },
+  chipTxt: { color: "#CBD5E1", fontSize: 12 },
+  timeline: { flex: 1 },
+  stepCard: { backgroundColor: "#0B0B0F", borderRadius: 14, padding: 11, marginBottom: 8, borderWidth: 1, borderColor: "#1E1E24", borderLeftWidth: 3 },
+  stepHdr: { flexDirection: "row", alignItems: "center", gap: 8 },
+  stepTitle: { flex: 1, color: "#F8FAFC", fontSize: 13, fontWeight: "600" },
+  exitPill: { fontSize: 11, fontWeight: "700", fontFamily: "monospace" },
+  stepDetail: { color: "#CBD5E1", fontSize: 12, fontFamily: "monospace", marginTop: 8, lineHeight: 17 },
+  diffWrap: { backgroundColor: "#050507", borderRadius: 8, padding: 8, marginTop: 8, borderWidth: 1, borderColor: "#1E1E24" },
+  diffLine: { fontFamily: "monospace", fontSize: 11, color: "#94A3B8" },
+  diffAdd: { backgroundColor: "rgba(34,197,94,0.18)", color: "#86EFAC" },
+  diffDel: { backgroundColor: "rgba(239,68,68,0.18)", color: "#FCA5A5" },
+  approvalCard: { backgroundColor: "#12101A", borderRadius: 16, padding: 12, borderWidth: 1.5, borderColor: "#F59E0B", marginBottom: 12 },
+  approvalTitle: { color: "#FFFFFF", fontSize: 14, fontWeight: "700", flex: 1 },
+  cmdPreview: { backgroundColor: "#050507", color: "#E2E8F0", fontFamily: "monospace", fontSize: 12, padding: 8, borderRadius: 8, marginTop: 8 },
+  riskTxt: { color: "#FCA5A5", fontSize: 12, marginTop: 6 },
+  approvalActions: { flexDirection: "row", gap: 8, marginTop: 10 },
+  rejectBtn: { flex: 1, backgroundColor: "#1E1E24", minHeight: 44, borderRadius: 10, justifyContent: "center", alignItems: "center" },
+  approveBtn: { flex: 1, backgroundColor: "#16A34A", minHeight: 44, borderRadius: 10, justifyContent: "center", alignItems: "center" },
+  composer: { flexDirection: "row", alignItems: "flex-end", gap: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: "#1E1E24" },
+  goalInput: { flex: 1, backgroundColor: "#0B0B0F", color: "#FFFFFF", borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 48, maxHeight: 110, borderWidth: 1, borderColor: "#1E1E24", fontSize: 14 },
+  runBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, backgroundColor: "#7C3AED", minHeight: 48, paddingHorizontal: 16, borderRadius: 14 },
+  stopBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, backgroundColor: "#DC2626", minHeight: 48, paddingHorizontal: 14, borderRadius: 14 },
+});

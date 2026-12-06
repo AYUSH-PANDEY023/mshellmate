@@ -8,6 +8,7 @@ import { parseSshConfigText } from "@/services/serverOpsService";
 import { exportEncryptedBackup, importEncryptedBackup } from "@/services/backupService";
 import { upsertHost, listHosts } from "@/services/database";
 import { DevOpsSuitePanel } from "@/components/DevOpsSuitePanel";
+import { AgentWorkspacePanel } from "@/components/AgentWorkspacePanel";
 import { BRANDING } from "@/constants/branding";
 import { useAppStore } from "@/store/useAppStore";
 import { SessionSwitcherBar } from "@/components/SessionSwitcherBar";
@@ -17,7 +18,7 @@ export default function AiAndOpsScreen() {
   const { activeSessionId, sessions, setHosts, setFlagSecure, flagSecure } = useAppStore();
   const { openFile, autoBackup, setOpenFile, markSaved } = useEditorStore();
 
-  const [tab, setTab] = useState<"ai" | "pro" | "settings">("ai");
+  const [tab, setTab] = useState<"agent" | "ai" | "pro" | "settings">("agent");
   const [model, setModel] = useState<GeminiModel>("gemini-2.5-flash");
   const [redact, setRedact] = useState(true);
   const [shellMode, setShellMode] = useState(false);
@@ -117,12 +118,16 @@ export default function AiAndOpsScreen() {
     <View style={styles.root}>
       <SessionSwitcherBar />
       <View style={styles.topTabs}>
-        {(["ai", "pro", "settings"] as const).map((t) => (
+        {(["agent", "ai", "pro", "settings"] as const).map((t) => (
           <TouchableOpacity key={t} style={[styles.topTab, tab === t && styles.topTabAct]} onPress={() => setTab(t)}>
-            <Text style={styles.txt}>{t === "ai" ? "Gemini AI" : t === "pro" ? "Pro Tools" : "Settings"}</Text>
+            <Text style={styles.txt}>{t === "agent" ? "Agent" : t === "ai" ? "Chat" : t === "pro" ? "Pro Tools" : "Settings"}</Text>
           </TouchableOpacity>
         ))}
       </View>
+
+      {tab === "agent" ? (
+        <AgentWorkspacePanel sessionId={active?.sessionId ?? null} hostLabel={active ? ((active as { label?: string; title?: string }).label || (active as { title?: string }).title || active.hostId) : undefined} />
+      ) : null}
 
       {tab === "ai" ? (
         <ScrollView style={{ flex: 1 }}>
