@@ -52,10 +52,20 @@ jobs:
             MshellMate.apk
             MshellMate.apk.sha256
           body: "MshellMate Standalone Android APK — Private Build #${{ github.run_number }}"
-      - name: Publish Public APK Release (mshellmate-releases)
-        if: ${{ env.HAS_PUBLIC_TOKEN == 'true' }}
+      - name: Check Public Release Token
+        id: pub
         env:
-          HAS_PUBLIC_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN != '' }}
+          TKN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+        run: |
+          if [ -n "$TKN" ]; then
+            echo "✅ PUBLIC_RELEASE_TOKEN detected"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "⚠️ PUBLIC_RELEASE_TOKEN secret is NOT set in this repo!"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish Public APK Release (mshellmate-releases)
+        if: steps.pub.outputs.ok == 'true'
         uses: softprops/action-gh-release@v2
         with:
           repository: AYUSH-PANDEY023/mshellmate-releases
