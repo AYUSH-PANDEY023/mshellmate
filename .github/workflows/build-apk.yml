@@ -29,8 +29,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin && rsvg-convert -w 1024 -h 1024 assets/icon.svg -o assets/icon.png
       - name: Install & Fix Expo Dependencies
         run: npm install && npx expo install --fix
-      - name: TypeScript Check
-        run: npx tsc --noEmit
+      - name: TypeScript Check & Tests
+        run: npm run typecheck && npm test
       - name: Verify Metro JS Bundle
         run: npx expo export --platform android --output-dir /tmp/expo-check
       - name: Expo Prebuild Android
@@ -38,12 +38,38 @@ jobs:
       - name: Build Standalone Release APK
         working-directory: android
         run: chmod +x gradlew && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
-      - name: Prepare MshellMate.apk
-        run: cp android/app/build/outputs/apk/release/app-release.apk MshellMate.apk
-      - name: Publish GitHub Release
+      - name: Prepare MshellMate.apk & SHA256
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk MshellMate.apk
+          sha256sum MshellMate.apk > MshellMate.apk.sha256
+          cat MshellMate.apk.sha256
+      - name: Publish Private Backup Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: MshellMate v1.0.${{ github.run_number }}
-          files: MshellMate.apk
-          body: "MshellMate Standalone Android APK — Created by Ayush Pandey (@AYUSH-PANDEY023)"
+          tag_name: v1.1.${{ github.run_number }}
+          name: MshellMate v1.1.${{ github.run_number }}
+          files: |
+            MshellMate.apk
+            MshellMate.apk.sha256
+          body: "MshellMate Standalone Android APK — Private Build #${{ github.run_number }}"
+      - name: Publish Public APK Release (mshellmate-releases)
+        if: ${{ env.HAS_PUBLIC_TOKEN == 'true' }}
+        env:
+          HAS_PUBLIC_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: AYUSH-PANDEY023/mshellmate-releases
+          token: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+          tag_name: v1.1.${{ github.run_number }}
+          name: MshellMate v1.1.${{ github.run_number }}
+          make_latest: true
+          files: |
+            MshellMate.apk
+            MshellMate.apk.sha256
+          body: |
+            ## MshellMate v1.1.${{ github.run_number }} (Android arm64-v8a)
+
+            - **Autonomous VPS Coding Agent**: Google Gemini & OpenAI/Codex tool loop over live SSH with self-healing build/test retries, inline diff approval, SQLite session history, and 1-tap Git rollback.
+            - **Security & Hardening**: Android Keystore vault, biometric lock, secret redaction, and destructive command guard.
+
+            > Built by [Ayush Pandey (@AYUSH-PANDEY023)](https://github.com/AYUSH-PANDEY023).
