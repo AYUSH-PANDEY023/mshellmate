@@ -4,10 +4,10 @@
 
 ### Next-Gen Android SSH, SFTP & Autonomous AI VPS Manager
 
-[[https://img.shields.io/github/v/release/AYUSH-PANDEY023/mshellmate-releases?style=for-the-badge&color=7C3AED&label=Latest%20APK]](https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases/latest)
-[[https://img.shields.io/github/downloads/AYUSH-PANDEY023/mshellmate-releases/total?style=for-the-badge&color=22C55E]](https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases)
-[[https://img.shields.io/badge/Android-arm64--v8a-18181B?style=for-the-badge&logo=android&logoColor=22C55E]](https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases/latest)
-[[https://img.shields.io/badge/Distribution-Free%20APK%20%E2%80%A2%20Closed%20Source-18181B?style=for-the-badge]](https://github.com/AYUSH-PANDEY023)
+<a href="https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases/latest"><img src="https://img.shields.io/github/v/release/AYUSH-PANDEY023/mshellmate-releases?style=for-the-badge&color=7C3AED&label=Latest%20APK" alt="Latest APK" /></a>
+<a href="https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases"><img src="https://img.shields.io/github/downloads/AYUSH-PANDEY023/mshellmate-releases/total?style=for-the-badge&color=22C55E" alt="Downloads" /></a>
+<a href="https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases/latest"><img src="https://img.shields.io/badge/Android-arm64--v8a-18181B?style=for-the-badge&logo=android&logoColor=22C55E" alt="Android arm64-v8a" /></a>
+<a href="https://github.com/AYUSH-PANDEY023"><img src="https://img.shields.io/badge/Distribution-Free%20APK%20%E2%80%A2%20Closed%20Source-18181B?style=for-the-badge" alt="Closed Source" /></a>
 
 <br />
 
