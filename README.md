@@ -52,6 +52,15 @@ sha256sum -c MshellMate.apk.sha256
 
 ---
 
+
+## Security & Reliability Hardening
+
+- **Pre-Auth SSH Host Key Verification**: Verifies both **jump-host** and **destination** SHA-256 fingerprints during key exchange before any credentials are sent; halts auto-reconnect immediately on unknown or changed keys.
+- **Safe Atomic Remote Saves**: Remote Editor, AI Diffs, and `.env` Secret Editor perform content-based conflict detection, abort if mandatory `.bak` backup creation fails, and stage writes to a sibling temp file before atomic `mv`.
+- **Session-Bound Files & Monitor**: SFTP directory listings, clipboard operations, storage bars, and Monitor metrics/PM2 logs are strictly bound to their originating SSH session; stale responses after host switches are discarded and destructive confirmations display the target host.
+- **Per-File Agent Rollback**: Autonomous Agent (Gemini, Anthropic Claude, OpenAI/Custom — strict BYOK) records per-file recovery state tied to the original host and workspace, previews restored vs. removed files, preserves unrelated edits, and stops automatically if newer external changes exist.
+- **On-Device Localhost Ubuntu ARM64 (Beta)**: Standalone PRoot-based Ubuntu 24.04 ARM64 runtime inside MshellMate with built-in Terminal, Local File Explorer/Editor, phone file import, and 1-tap Dev Stack (Node 22, Python 3, Canvas, Sharp, SQLite, FFmpeg, PM2).
+
 ## License & Ownership
 
 - **Copyright (c) 2026 Ayush Pandey ([@AYUSH-PANDEY023](https://github.com/AYUSH-PANDEY023)) — All Rights Reserved.**
