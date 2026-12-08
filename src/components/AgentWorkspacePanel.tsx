@@ -39,14 +39,14 @@ interface Props {
   hostIdentity: string | null;
 }
 
-const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-pro"] as const;
+const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-2.5-pro"] as const;
 const CLAUDE_MODELS = ["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022"] as const;
 const OPENAI_MODELS = ["gpt-4.1-mini", "gpt-4.1", "o4-mini"] as const;
 const PROVIDERS: AgentProvider[] = ["gemini", "claude", "openai"];
 
 export function AgentWorkspacePanel({ sessionId, hostLabel, hostIdentity }: Props) {
   const [provider, setProvider] = useState<AgentProvider>("gemini");
-  const [model, setModel] = useState<string>("gemini-2.5-flash");
+  const [model, setModel] = useState<string>("gemini-3.5-flash-lite");
   const [mode, setMode] = useState<AgentExecutionMode>("review");
   const [target, setTarget] = useState<"vps" | "localhost">("vps");
   const [workspaceDir, setWorkspaceDir] = useState("~");

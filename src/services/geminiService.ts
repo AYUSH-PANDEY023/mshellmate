@@ -1,6 +1,6 @@
 import { SecureStorage } from "./secureStorage";
 
-export type GeminiModel = "gemini-2.5-flash" | "gemini-2.5-pro";
+export type GeminiModel = "gemini-3.5-flash-lite" | "gemini-2.5-pro";
 
 export interface TokenUsage {
   promptTokens: number;

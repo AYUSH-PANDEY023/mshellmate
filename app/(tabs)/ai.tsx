@@ -19,7 +19,7 @@ export default function AiAndOpsScreen() {
   const { openFile, autoBackup, markSaved } = useEditorStore();
 
   const [tab, setTab] = useState<"agent" | "ai" | "pro" | "settings">("agent");
-  const [model, setModel] = useState<GeminiModel>("gemini-2.5-flash");
+  const [model, setModel] = useState<GeminiModel>("gemini-3.5-flash-lite");
   const [redact, setRedact] = useState(true);
   const [shellMode, setShellMode] = useState(false);
   const [prompt, setPrompt] = useState("");
@@ -145,7 +145,7 @@ export default function AiAndOpsScreen() {
       {tab === "ai" ? (
         <ScrollView style={{ flex: 1 }}>
           <View style={styles.row}>
-            <TouchableOpacity style={styles.pill} onPress={() => setModel(model === "gemini-2.5-flash" ? "gemini-2.5-pro" : "gemini-2.5-flash")}>
+            <TouchableOpacity style={styles.pill} onPress={() => setModel(model === "gemini-3.5-flash-lite" ? "gemini-2.5-pro" : "gemini-3.5-flash-lite")}>
               <Text style={styles.txt}>Model: {model}</Text>
             </TouchableOpacity>
             <TouchableOpacity style={[styles.pill, shellMode && { backgroundColor: "#A855F7" }]} onPress={() => setShellMode(!shellMode)}>

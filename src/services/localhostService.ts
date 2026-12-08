@@ -4,7 +4,7 @@ const { ShellMateLocalhost } = NativeModules;
 export const localhostEmitter = ShellMateLocalhost ? new NativeEventEmitter(ShellMateLocalhost) : null;
 
 export const UBUNTU_ARM64_ROOTFS_URL =
-  "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.2-base-arm64.tar.gz";
+  "https://partner-images.canonical.com/oci/noble/current/ubuntu-noble-oci-arm64-root.tar.gz";
 
 export interface LocalhostStatus {
   hasProot: boolean;
