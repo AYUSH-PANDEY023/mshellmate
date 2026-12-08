@@ -12,6 +12,7 @@ import { useResponsive } from "@/responsive";
 import { RADII, SPACING, TOUCH_TARGET_MIN, TYPOGRAPHY, useTheme } from "@/theme";
 import { pickSshPrivateKeyFile } from "@/utils/keyFilePicker";
 import { BRANDING } from "@/constants/branding";
+import { LocalhostCard } from "@/components/LocalhostCard";
 import type { AuthMethod, HostConfig, PortForwardMode, PortForwardRule } from "@/types/ssh";
 
 const ANIME_BANNER_IMG = "https://s4.anilist.co/file/anilistcdn/character/large/b124381-2gAVq76HPfL2.png";
@@ -220,7 +221,8 @@ export default function HostsScreen() {
           ))}
         </ScrollView>
 
-        <FlatList
+        <LocalhostCard />
+          <FlatList
           key={cols}
           numColumns={cols}
           data={filteredHosts}

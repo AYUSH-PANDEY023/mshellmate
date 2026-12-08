@@ -7,7 +7,7 @@ import com.facebook.react.uimanager.ViewManager
 
 class ShellMateSshPackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-        listOf(ShellMateSshModule(reactContext))
+        listOf(ShellMateSshModule(reactContext), LocalhostModule(reactContext))
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
         emptyList()

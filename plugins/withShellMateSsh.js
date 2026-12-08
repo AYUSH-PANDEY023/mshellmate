@@ -31,7 +31,8 @@ module.exports = function withShellMateSsh(config) {
     if (!c.includes("com.github.mwiede:jsch")) {
       c = c.replace(
         /dependencies\s*\{/,
-        `dependencies {\n    implementation("com.github.mwiede:jsch:0.2.21")\n    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")`
+        `dependencies {\n    implementation("com.github.mwiede:jsch:0.2.21")\n    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.apache.commons:commons-compress:1.26.2")`
       );
     }
     if (!c.includes("META-INF/versions")) {
@@ -65,7 +66,7 @@ module.exports = function withShellMateSsh(config) {
     async (cfg) => {
       const destDir = path.join(cfg.modRequest.platformProjectRoot, "app/src/main/java/com/ayushpandey/shellmate/ssh");
       fs.mkdirSync(destDir, { recursive: true });
-      for (const file of ["ShellMateSshModule.kt", "ShellMateSshPackage.kt", "SshKeepAliveService.kt"]) {
+      for (const file of ["ShellMateSshModule.kt", "ShellMateSshPackage.kt", "SshKeepAliveService.kt", "LocalhostModule.kt"]) {
         fs.copyFileSync(path.join(cfg.modRequest.projectRoot, "native/android", file), path.join(destDir, file));
       }
       return cfg;
