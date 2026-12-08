@@ -142,8 +142,12 @@ export async function fetchStorageUsage(sessionId: string, targetPath: string): 
 }
 
 export async function fetchEntryHash(sessionId: string, remotePath: string): Promise<string> {
-  const res = await execCommand(sessionId, `sha256sum ${shQuote(remotePath)} 2>/dev/null | awk '{print $1}'`, 12000);
-  return (res.stdout || "").trim() || "Unavailable";
+  try {
+    const res = await execCommand(sessionId, `sha256sum ${shQuote(remotePath)} 2>/dev/null | awk '{print $1}'`, 12000);
+    return (res.stdout || "").trim() || "Unavailable";
+  } catch {
+    return "Unavailable (timed out)";
+  }
 }
 
 export async function uploadFile(sessionId: string, transferId: string, localPath: string, remotePath: string, resume = false): Promise<void> {

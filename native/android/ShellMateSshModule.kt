@@ -28,8 +28,20 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     private val sftpChannels = ConcurrentHashMap<String, ChannelSftp>()
     private val sftpLocks = ConcurrentHashMap<String, Any>()
 
-    private fun errMsg(e: Throwable): String =
-        e.message?.takeIf { it.isNotBlank() } ?: "${e.javaClass.simpleName}: SFTP operation failed"
+    private fun errMsg(e: Throwable): String {
+        val raw = e.message?.takeIf { it.isNotBlank() }
+        if (e is com.jcraft.jsch.SftpException) {
+            val reason = when (e.id) {
+                ChannelSftp.SSH_FX_NO_SUCH_FILE -> "No such file or directory"
+                ChannelSftp.SSH_FX_PERMISSION_DENIED -> "Permission denied"
+                ChannelSftp.SSH_FX_FAILURE -> "Server rejected operation (check path/permissions/disk)"
+                ChannelSftp.SSH_FX_NO_CONNECTION, ChannelSftp.SSH_FX_CONNECTION_LOST -> "SFTP connection lost — reconnect"
+                else -> raw ?: "SFTP error code ${e.id}"
+            }
+            return if (raw != null && raw != reason) "$reason ($raw)" else reason
+        }
+        return raw ?: "${e.javaClass.simpleName}: SFTP operation failed"
+    }
 
     private fun <T> withSftp(sessionId: String, block: (ChannelSftp) -> T): T {
         val lock = sftpLocks.computeIfAbsent(sessionId) { Any() }
@@ -478,9 +490,9 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpUpload(sessionId: String, transferId: String, localPath: String, remotePath: String, resume: Boolean, promise: Promise) {
         executor.execute {
             try {
-                val cleanLocal = localPath.removePrefix("file://")
+                val cleanLocal = java.net.URLDecoder.decode(localPath.removePrefix("file://"), "UTF-8")
                 val mode = if (resume) ChannelSftp.RESUME else ChannelSftp.OVERWRITE
-                getSftp(sessionId).put(cleanLocal, remotePath, progressMonitor(transferId), mode)
+                withSftp(sessionId) { it.put(cleanLocal, remotePath, progressMonitor(transferId), mode) }
                 promise.resolve(true)
             } catch (e: Throwable) { promise.reject("SFTP_UPLOAD_ERR", errMsg(e), e) }
         }
@@ -490,10 +502,10 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpDownload(sessionId: String, transferId: String, remotePath: String, localPath: String, resume: Boolean, promise: Promise) {
         executor.execute {
             try {
-                val cleanLocal = localPath.removePrefix("file://")
+                val cleanLocal = java.net.URLDecoder.decode(localPath.removePrefix("file://"), "UTF-8")
                 File(cleanLocal).parentFile?.mkdirs()
                 val mode = if (resume) ChannelSftp.RESUME else ChannelSftp.OVERWRITE
-                getSftp(sessionId).get(remotePath, cleanLocal, progressMonitor(transferId), mode)
+                withSftp(sessionId) { it.get(remotePath, cleanLocal, progressMonitor(transferId), mode) }
                 promise.resolve(true)
             } catch (e: Throwable) { promise.reject("SFTP_DL_ERR", errMsg(e), e) }
         }
