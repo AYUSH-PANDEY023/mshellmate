@@ -55,6 +55,7 @@ jobs:
           TALLOC_SO=$(find talloc_ext -name 'libtalloc.so*' -type f | head -n 1)
           cp "$TALLOC_SO" "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libtalloc.so"
           patchelf --replace-needed libtalloc.so.2 libtalloc.so "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libproot.so" || true
+          patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libproot.so" || true
           test -s "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libproot.so"
           ls -lh "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/"
       - name: Build Standalone Release APK
@@ -63,6 +64,7 @@ jobs:
       - name: Prepare MshellMate.apk & SHA256
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk MshellMate.apk
+          unzip -l MshellMate.apk | grep -E "libproot\.so|libtalloc\.so"
           sha256sum MshellMate.apk > MshellMate.apk.sha256
           cat MshellMate.apk.sha256
       - name: Publish Private Backup Release

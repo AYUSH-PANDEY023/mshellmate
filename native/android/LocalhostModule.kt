@@ -41,7 +41,7 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
         val root = rootfsDir().canonicalFile
         val clean = relPath.trim().removePrefix("/")
         val target = if (clean.isEmpty()) root else File(root, clean).canonicalFile
-        if (!target.path.startsWith(root.path)) {
+        if (target.path != root.path && !target.path.startsWith(root.path + File.separator)) {
             throw SecurityException("Path escapes localhost rootfs")
         }
         return target
@@ -227,6 +227,8 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
                 val etcDir = File(rootfs, "etc").apply { mkdirs() }
                 File(etcDir, "resolv.conf").writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
                 File(etcDir, "hosts").writeText("127.0.0.1 localhost\n::1 localhost\n")
+                val aptConfDir = File(etcDir, "apt/apt.conf.d").apply { mkdirs() }
+                File(aptConfDir, "99sandbox").writeText("APT::Sandbox::User \"root\";\n")
                 val rootHome = File(rootfs, "root").apply { mkdirs() }
                 File(rootHome, ".bashrc").writeText("export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport HOME=/root\ncd /root\n")
 
@@ -293,7 +295,12 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
             try {
                 val f = resolveInsideRootfs(relPath)
                 f.parentFile?.mkdirs()
-                f.writeText(content, Charsets.UTF_8)
+                val tmp = File(f.parentFile, ".${f.name}.tmp.${System.currentTimeMillis()}")
+                tmp.writeText(content, Charsets.UTF_8)
+                if (!tmp.renameTo(f)) {
+                    f.writeText(content, Charsets.UTF_8)
+                    tmp.delete()
+                }
                 promise.resolve(true)
             } catch (e: Throwable) {
                 promise.reject("LOCAL_WRITE_ERR", e.message ?: "Could not save file", e)

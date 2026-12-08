@@ -198,7 +198,12 @@ export default function HostsScreen() {
           />
         </View>
 
-        {recentHosts.length > 0 ? (
+        <FlatList
+          key={cols}
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={
+            <View style={{ marginBottom: SPACING.sm }}>
+              {recentHosts.length > 0 ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, minHeight: 42, marginBottom: 8 }} contentContainerStyle={{ gap: SPACING.xs, alignItems: "center" }}>
             <Text style={{ color: colors.textSecondary, fontSize: 11, fontWeight: "700", marginRight: 4 }}>Recent:</Text>
             {recentHosts.map((rh) => (
@@ -214,10 +219,9 @@ export default function HostsScreen() {
             <Chip key={g} label={g} active={groupFilter === g} onPress={() => setGroupFilter(g)} />
           ))}
         </ScrollView>
-
-        <LocalhostCard />
-          <FlatList
-          key={cols}
+              <LocalhostCard />
+            </View>
+          }
           numColumns={cols}
           data={filteredHosts}
           keyExtractor={(x) => x.id}

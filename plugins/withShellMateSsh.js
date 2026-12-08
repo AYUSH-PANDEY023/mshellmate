@@ -12,6 +12,8 @@ module.exports = function withShellMateSsh(config) {
     manifest["uses-permission"] = perms;
     const app = manifest.application?.[0];
     if (app) {
+      app.$ = app.$ || {};
+      app.$["android:extractNativeLibs"] = "true";
       app.service = app.service || [];
       if (!app.service.some((s) => s.$?.["android:name"] === "com.ayushpandey.shellmate.ssh.SshKeepAliveService")) {
         app.service.push({
@@ -35,10 +37,10 @@ module.exports = function withShellMateSsh(config) {
     implementation("org.apache.commons:commons-compress:1.26.2")`
       );
     }
-    if (!c.includes("META-INF/versions")) {
+    if (!c.includes("useLegacyPackaging")) {
       c = c.replace(
         /android\s*\{/,
-        `android {\n    packagingOptions {\n        resources {\n            excludes += ["META-INF/versions/**/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES"]\n        }\n    }`
+        `android {\n    packagingOptions {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n        resources {\n            excludes += ["META-INF/versions/**/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES"]\n        }\n    }`
       );
     }
     cfg.modResults.contents = c;
