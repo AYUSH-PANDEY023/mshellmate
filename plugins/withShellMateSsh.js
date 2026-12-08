@@ -37,10 +37,18 @@ module.exports = function withShellMateSsh(config) {
     implementation("org.apache.commons:commons-compress:1.26.2")`
       );
     }
-    if (!c.includes("useLegacyPackaging")) {
+    if (c.includes("useLegacyPackaging")) {
+      c = c.replace(/useLegacyPackaging\s*=\s*[^\n]+/g, "useLegacyPackaging = true");
+    } else {
       c = c.replace(
         /android\s*\{/,
-        `android {\n    packagingOptions {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n        resources {\n            excludes += ["META-INF/versions/**/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES"]\n        }\n    }`
+        `android {\n    packagingOptions {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }`
+      );
+    }
+    if (!c.includes("META-INF/versions")) {
+      c = c.replace(
+        /android\s*\{/,
+        `android {\n    packagingOptions {\n        resources {\n            excludes += ["META-INF/versions/**/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES"]\n        }\n    }`
       );
     }
     cfg.modResults.contents = c;
