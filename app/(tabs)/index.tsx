@@ -205,7 +205,7 @@ export default function HostsScreen() {
         </View>
 
         {recentHosts.length > 0 ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 38, marginBottom: 6 }} contentContainerStyle={{ gap: SPACING.xs, alignItems: "center" }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, minHeight: 42, marginBottom: 8 }} contentContainerStyle={{ gap: SPACING.xs, alignItems: "center" }}>
             <Text style={{ color: colors.textSecondary, fontSize: 11, fontWeight: "700", marginRight: 4 }}>Recent:</Text>
             {recentHosts.map((rh) => (
               <Pressable key={rh.id} onPress={() => void handleConnect(rh)} style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: colors.bgElevated, borderWidth: 1, borderColor: colors.borderSubtle }}>
@@ -350,7 +350,7 @@ export default function HostsScreen() {
 
         {/* J: Jump Host (Bastion) */}
         <Text style={{ color: colors.textSecondary, fontSize: 11, fontWeight: "700", marginBottom: 6 }}>Jump Host (Bastion)</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 38, marginBottom: SPACING.md }} contentContainerStyle={{ gap: 6 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, minHeight: 44, marginBottom: SPACING.md }} contentContainerStyle={{ gap: 6 }}>
           <Chip label="None" active={!jumpHostId} onPress={() => setJumpHostId(null)} />
           {hosts.map((jh) => (
             <Chip key={jh.id} label={jh.label} active={jumpHostId === jh.id} onPress={() => setJumpHostId(jh.id)} />
@@ -434,7 +434,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     marginBottom: SPACING.md,
   },
-  chipRow: { maxHeight: 44, marginBottom: SPACING.md },
+  chipRow: { flexGrow: 0, minHeight: 46, marginBottom: 10 },
   cardRow: { flexDirection: "row", alignItems: "center", gap: SPACING.md },
   statusRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: SPACING.sm },
   nodeMeta: { flexDirection: "row", alignItems: "center", gap: 6 },

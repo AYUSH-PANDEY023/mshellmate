@@ -37,12 +37,14 @@ jobs:
         run: npx expo prebuild --platform android --non-interactive
       - name: Bundle PRoot ARM64 Binaries (Localhost)
         run: |
-          mkdir -p android/app/src/main/jniLibs/arm64-v8a /tmp/proot_pkg
+          sudo apt-get install -y -qq patchelf
+          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a" /tmp/proot_pkg
           cd /tmp/proot_pkg
           BASE="https://packages.termux.dev/apt/termux-main"
           curl -fsSL "$BASE/dists/stable/main/binary-aarch64/Packages" -o Packages
           PROOT_PATH=$(awk '/^Package: proot$/{f=1} f && /^Filename:/{print $2; exit}' Packages)
           TALLOC_PATH=$(awk '/^Package: libtalloc$/{f=1} f && /^Filename:/{print $2; exit}' Packages)
+          echo "Downloading: $PROOT_PATH & $TALLOC_PATH"
           curl -fsSL "$BASE/$PROOT_PATH" -o proot.deb
           curl -fsSL "$BASE/$TALLOC_PATH" -o talloc.deb
           dpkg-deb -x proot.deb proot_ext
@@ -50,8 +52,10 @@ jobs:
           cp $(find proot_ext -name 'proot' -type f | head -n 1) "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libproot.so"
           LOADER=$(find proot_ext -name '*loader*' -type f | head -n 1 || true)
           if [ -n "$LOADER" ]; then cp "$LOADER" "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so"; fi
-          TALLOC_SO=$(find talloc_ext -name 'libtalloc.so*' -type f | head -n 1 || true)
-          if [ -n "$TALLOC_SO" ]; then cp "$TALLOC_SO" "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libtalloc.so.2"; fi
+          TALLOC_SO=$(find talloc_ext -name 'libtalloc.so*' -type f | head -n 1)
+          cp "$TALLOC_SO" "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libtalloc.so"
+          patchelf --replace-needed libtalloc.so.2 libtalloc.so "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libproot.so" || true
+          test -s "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libproot.so"
           ls -lh "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/"
       - name: Build Standalone Release APK
         working-directory: android

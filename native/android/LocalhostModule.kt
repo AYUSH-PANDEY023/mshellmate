@@ -1,5 +1,6 @@
 package com.ayushpandey.shellmate.ssh
 
+import android.net.Uri
 import android.system.Os
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
@@ -35,6 +36,16 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
     private fun rootfsDir(): File = File(reactContext.filesDir, "localhost/rootfs")
     private fun prootFile(): File = File(reactContext.applicationInfo.nativeLibraryDir, "libproot.so")
     private fun loaderFile(): File = File(reactContext.applicationInfo.nativeLibraryDir, "libproot_loader.so")
+
+    private fun resolveInsideRootfs(relPath: String): File {
+        val root = rootfsDir().canonicalFile
+        val clean = relPath.trim().removePrefix("/")
+        val target = if (clean.isEmpty()) root else File(root, clean).canonicalFile
+        if (!target.path.startsWith(root.path)) {
+            throw SecurityException("Path escapes localhost rootfs")
+        }
+        return target
+    }
 
     private fun buildProotProcess(command: String?): ProcessBuilder {
         val proot = prootFile()
@@ -115,7 +126,7 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
                 emit("ShellMate:LocalhostProgress", Arguments.createMap().apply {
                     putString("stage", "downloading")
                     putInt("percent", 5)
-                    putString("message", "Downloading Ubuntu 24.04 ARM64 rootfs (~30 MB)...")
+                    putString("message", "Downloading Ubuntu 24.04 ARM64 (~30 MB)...")
                 })
 
                 val conn = URL(rootfsUrl).openConnection() as HttpURLConnection
@@ -145,7 +156,7 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
                                     emit("ShellMate:LocalhostProgress", Arguments.createMap().apply {
                                         putString("stage", "downloading")
                                         putInt("percent", pct)
-                                        putString("message", "Downloading Ubuntu rootfs (${downloaded / 1048576} / ${total / 1048576} MB)...")
+                                        putString("message", "Downloading Ubuntu (${downloaded / 1048576} / ${total / 1048576} MB)...")
                                     })
                                 }
                             }
@@ -170,9 +181,7 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
                                 if (cleanName.isNotEmpty() && !cleanName.contains("..")) {
                                     val dest = File(rootfs, cleanName)
                                     when {
-                                        entry.isDirectory -> {
-                                            dest.mkdirs()
-                                        }
+                                        entry.isDirectory -> dest.mkdirs()
                                         entry.isSymbolicLink -> {
                                             dest.parentFile?.mkdirs()
                                             if (dest.exists()) dest.delete()
@@ -195,8 +204,7 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
                                                     fos.write(buf, 0, n)
                                                 }
                                             }
-                                            val mode = entry.mode
-                                            if ((mode and 0x49) != 0) dest.setExecutable(true, false)
+                                            if ((entry.mode and 0x49) != 0) dest.setExecutable(true, false)
                                             dest.setReadable(true, false)
                                         }
                                     }
@@ -216,7 +224,6 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
                     }
                 }
 
-                // Configure DNS, hosts & shell defaults
                 val etcDir = File(rootfs, "etc").apply { mkdirs() }
                 File(etcDir, "resolv.conf").writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
                 File(etcDir, "hosts").writeText("127.0.0.1 localhost\n::1 localhost\n")
@@ -236,6 +243,114 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
             }
         }
     }
+
+    // ── Local File Manager & Code Editor APIs (Direct Native I/O) ─────────────
+
+    @ReactMethod
+    fun listLocalFiles(relPath: String, promise: Promise) {
+        executor.execute {
+            try {
+                val dir = resolveInsideRootfs(relPath)
+                if (!dir.exists()) dir.mkdirs()
+                val arr = Arguments.createArray()
+                val children = (dir.listFiles() ?: emptyArray())
+                    .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                val basePrefix = if (relPath.trim().isEmpty() || relPath.trim() == "/") "" else relPath.trim().removeSuffix("/")
+                for (f in children) {
+                    val itemRel = "$basePrefix/${f.name}"
+                    arr.pushMap(Arguments.createMap().apply {
+                        putString("name", f.name)
+                        putString("path", itemRel)
+                        putBoolean("isDir", f.isDirectory)
+                        putDouble("size", if (f.isFile) f.length().toDouble() else 0.0)
+                        putDouble("mtime", f.lastModified().toDouble())
+                    })
+                }
+                promise.resolve(arr)
+            } catch (e: Throwable) {
+                promise.reject("LOCAL_LIST_ERR", e.message ?: "Could not list local files", e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun readLocalFile(relPath: String, promise: Promise) {
+        executor.execute {
+            try {
+                val f = resolveInsideRootfs(relPath)
+                if (!f.exists() || !f.isFile) throw FileNotFoundException("File not found: $relPath")
+                if (f.length() > 512 * 1024) throw IOException("File exceeds 512 KB editor limit")
+                promise.resolve(f.readText(Charsets.UTF_8))
+            } catch (e: Throwable) {
+                promise.reject("LOCAL_READ_ERR", e.message ?: "Could not read file", e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun writeLocalFile(relPath: String, content: String, promise: Promise) {
+        executor.execute {
+            try {
+                val f = resolveInsideRootfs(relPath)
+                f.parentFile?.mkdirs()
+                f.writeText(content, Charsets.UTF_8)
+                promise.resolve(true)
+            } catch (e: Throwable) {
+                promise.reject("LOCAL_WRITE_ERR", e.message ?: "Could not save file", e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun mkdirLocal(relPath: String, promise: Promise) {
+        executor.execute {
+            try {
+                val d = resolveInsideRootfs(relPath)
+                d.mkdirs()
+                promise.resolve(true)
+            } catch (e: Throwable) {
+                promise.reject("LOCAL_MKDIR_ERR", e.message ?: "Could not create folder", e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun deleteLocalPath(relPath: String, promise: Promise) {
+        executor.execute {
+            try {
+                val f = resolveInsideRootfs(relPath)
+                if (f.canonicalPath == rootfsDir().canonicalPath) throw SecurityException("Cannot delete rootfs")
+                f.deleteRecursively()
+                promise.resolve(true)
+            } catch (e: Throwable) {
+                promise.reject("LOCAL_DEL_ERR", e.message ?: "Could not delete item", e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun importPhoneFile(sourceUri: String, destRelDir: String, fileName: String, promise: Promise) {
+        executor.execute {
+            try {
+                val destDir = resolveInsideRootfs(destRelDir).apply { mkdirs() }
+                val destFile = File(destDir, fileName)
+                val inp: InputStream = if (sourceUri.startsWith("content://")) {
+                    reactContext.contentResolver.openInputStream(Uri.parse(sourceUri))
+                        ?: throw IOException("Cannot open selected file")
+                } else {
+                    FileInputStream(File(java.net.URLDecoder.decode(sourceUri.removePrefix("file://"), "UTF-8")))
+                }
+                inp.use { src ->
+                    FileOutputStream(destFile).use { dst -> src.copyTo(dst) }
+                }
+                promise.resolve(true)
+            } catch (e: Throwable) {
+                promise.reject("LOCAL_IMPORT_ERR", e.message ?: "Import failed", e)
+            }
+        }
+    }
+
+    // ── Command Execution & Interactive Shell ─────────────────────────────────
 
     @ReactMethod
     fun execLocal(command: String, timeoutMs: Int, promise: Promise) {

@@ -15,6 +15,14 @@ export interface LocalhostStatus {
   rootfsPath: string;
 }
 
+export interface LocalFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  mtime: number;
+}
+
 export interface LocalExecResult {
   stdout: string;
   stderr: string;
@@ -33,19 +41,49 @@ export async function installLocalhostUbuntu(): Promise<void> {
   await ShellMateLocalhost.installUbuntu(UBUNTU_ARM64_ROOTFS_URL);
 }
 
+export async function listLocalFiles(relPath = "/root"): Promise<LocalFileEntry[]> {
+  if (!ShellMateLocalhost) return [];
+  return await ShellMateLocalhost.listLocalFiles(relPath);
+}
+
+export async function readLocalFile(relPath: string): Promise<string> {
+  if (!ShellMateLocalhost) throw new Error("Localhost unavailable");
+  return await ShellMateLocalhost.readLocalFile(relPath);
+}
+
+export async function writeLocalFile(relPath: string, content: string): Promise<void> {
+  if (!ShellMateLocalhost) throw new Error("Localhost unavailable");
+  await ShellMateLocalhost.writeLocalFile(relPath, content);
+}
+
+export async function mkdirLocal(relPath: string): Promise<void> {
+  if (!ShellMateLocalhost) throw new Error("Localhost unavailable");
+  await ShellMateLocalhost.mkdirLocal(relPath);
+}
+
+export async function deleteLocalPath(relPath: string): Promise<void> {
+  if (!ShellMateLocalhost) throw new Error("Localhost unavailable");
+  await ShellMateLocalhost.deleteLocalPath(relPath);
+}
+
+export async function importPhoneFile(sourceUri: string, destRelDir: string, fileName: string): Promise<void> {
+  if (!ShellMateLocalhost) throw new Error("Localhost unavailable");
+  await ShellMateLocalhost.importPhoneFile(sourceUri, destRelDir, fileName);
+}
+
 export async function execLocalCommand(command: string, timeoutMs = 120000): Promise<LocalExecResult> {
   if (!ShellMateLocalhost) throw new Error("Localhost native module unavailable.");
   return await ShellMateLocalhost.execLocal(command, timeoutMs);
 }
 
-export const BOT_RUNTIME_SETUP_CMD = [
+export const DEV_STACK_SETUP_CMD = [
   "export DEBIAN_FRONTEND=noninteractive",
   "apt-get update -y",
-  "apt-get install -y ca-certificates curl git build-essential python3 pkg-config libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev libvips-dev ffmpeg",
+  "apt-get install -y ca-certificates curl git nano build-essential python3 python3-pip pkg-config libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev libvips-dev ffmpeg",
   "curl -fsSL https://deb.nodesource.com/setup_22.x | bash -",
   "apt-get install -y nodejs",
   "npm install -g pm2",
-  "node -v && npm -v && pm2 -v",
+  "node -v && python3 --version && pm2 -v",
 ].join(" && ");
 
 export async function startLocalShell(sessionId: string): Promise<void> {
