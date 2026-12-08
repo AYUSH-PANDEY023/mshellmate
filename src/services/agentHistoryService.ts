@@ -70,7 +70,7 @@ export async function listAgentSessions(limit = 20): Promise<SavedAgentSession[]
     id: String(r.id),
     hostLabel: String(r.host_label || "VPS"),
     workspaceDir: String(r.workspace_dir || "~"),
-    provider: r.provider === "openai" ? "openai" : "gemini",
+    provider: r.provider === "openai" ? "openai" : r.provider === "claude" ? "claude" : "gemini",
     model: String(r.model || "gemini-2.5-flash"),
     title: String(r.title || "Agent Session"),
     steps: JSON.parse(r.steps_json || "[]"),

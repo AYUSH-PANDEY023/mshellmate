@@ -1,15 +1,18 @@
 import { execCommand } from "./sshService";
+import { execLocalCommand } from "./localhostService";
 import { analyzeCommandRisk } from "./commandGuardService";
 import { computeLineDiff, detectDestructiveCommand, redactSecrets, type DiffLine } from "./geminiService";
 import { SecureStorage } from "./secureStorage";
 
-export type AgentProvider = "gemini" | "openai";
+export type AgentProvider = "gemini" | "claude" | "openai";
 export type AgentExecutionMode = "review" | "auto";
+export type AgentTarget = "vps" | "localhost";
 
 export interface AgentConfig {
   provider: AgentProvider;
   model: string;
   mode: AgentExecutionMode;
+  target?: AgentTarget;
   workspaceDir: string;
   maxSteps?: number;
   customBaseUrl?: string;
@@ -44,17 +47,19 @@ export interface AgentApprovalRequest {
 export interface AgentSessionContext {
   geminiContents: any[];
   openAiMessages: any[];
+  claudeMessages?: any[];
 }
 
 export function createEmptyAgentContext(): AgentSessionContext {
-  return { geminiContents: [], openAiMessages: [] };
+  return { geminiContents: [], openAiMessages: [], claudeMessages: [] };
 }
 
 function trimContext(ctx: AgentSessionContext): AgentSessionContext {
-  const g = ctx.geminiContents.slice(-24);
-  const sys = ctx.openAiMessages.filter((m) => m.role === "system").slice(0, 1);
-  const rest = ctx.openAiMessages.filter((m) => m.role !== "system").slice(-24);
-  return { geminiContents: g, openAiMessages: [...sys, ...rest] };
+  const g = (ctx.geminiContents || []).slice(-24);
+  const sys = (ctx.openAiMessages || []).filter((m) => m.role === "system").slice(0, 1);
+  const rest = (ctx.openAiMessages || []).filter((m) => m.role !== "system").slice(-24);
+  const c = (ctx.claudeMessages || []).slice(-24);
+  return { geminiContents: g, openAiMessages: [...sys, ...rest], claudeMessages: c };
 }
 
 export interface AgentCallbacks {
@@ -65,12 +70,17 @@ export interface AgentCallbacks {
 }
 
 const OPENAI_KEY_STORAGE = "mshellmate_agent_openai_key";
+const CLAUDE_KEY_STORAGE = "mshellmate_agent_claude_key";
 const CUSTOM_URL_STORAGE = "mshellmate_agent_custom_url";
 
 export async function getAgentCredentials(provider: AgentProvider): Promise<{ apiKey: string; baseUrl: string }> {
   if (provider === "gemini") {
     const apiKey = (await SecureStorage.getSecret(SecureStorage.geminiApiKey())) || "";
     return { apiKey: apiKey.trim(), baseUrl: "https://generativelanguage.googleapis.com/v1beta" };
+  }
+  if (provider === "claude") {
+    const apiKey = (await SecureStorage.getSecret(CLAUDE_KEY_STORAGE)) || "";
+    return { apiKey: apiKey.trim(), baseUrl: "https://api.anthropic.com/v1" };
   }
   const apiKey = (await SecureStorage.getSecret(OPENAI_KEY_STORAGE)) || "";
   const baseUrl = (await SecureStorage.getSecret(CUSTOM_URL_STORAGE)) || "https://api.openai.com/v1";
@@ -80,6 +90,10 @@ export async function getAgentCredentials(provider: AgentProvider): Promise<{ ap
 export async function saveAgentCredentials(provider: AgentProvider, apiKey: string, customBaseUrl?: string): Promise<void> {
   if (provider === "gemini") {
     await SecureStorage.setSecret(SecureStorage.geminiApiKey(), apiKey.trim());
+    return;
+  }
+  if (provider === "claude") {
+    await SecureStorage.setSecret(CLAUDE_KEY_STORAGE, apiKey.trim());
     return;
   }
   await SecureStorage.setSecret(OPENAI_KEY_STORAGE, apiKey.trim());
@@ -183,7 +197,7 @@ const TOOL_SPECS = [
   },
   {
     name: "run_command",
-    description: "Run a shell command on the VPS inside the workspace (e.g. build, test, git status, pm2 restart).",
+    description: "Run a shell command inside the workspace (e.g. build, test, git status, pm2 restart).",
     parameters: {
       type: "object",
       properties: {
@@ -195,9 +209,12 @@ const TOOL_SPECS = [
   },
 ];
 
-function buildSystemPrompt(workspaceDir: string): string {
+function buildSystemPrompt(workspaceDir: string, target: AgentTarget): string {
+  const envLabel = target === "localhost"
+    ? "on-device Localhost Ubuntu ARM64 Linux environment"
+    : "active SSH session on the user's Linux VPS";
   return [
-    "You are MshellMate Autonomous Coding Agent (Codex-style), running over an active SSH session on the user's Linux VPS.",
+    `You are MshellMate Autonomous Coding Agent (Codex/Claude-Code style), running on an ${envLabel}.`,
     `Default workspace directory: ${workspaceDir}`,
     "",
     "Strict workflow rules:",
@@ -205,7 +222,7 @@ function buildSystemPrompt(workspaceDir: string): string {
     "2. Make minimal, clean, surgical edits using patch_file (or write_file for new files).",
     "3. After editing, ALWAYS verify by running the project's build/typecheck and tests via run_command.",
     "4. SELF-HEALING LOOP: If a build, typecheck, or test command exits non-zero, read stderr/stdout carefully, diagnose the exact root cause, fix the code, and re-run verification until it passes.",
-    "5. Only restart services (e.g. pm2 restart / systemctl restart) AFTER build and tests succeed, and verify the service is online.",
+    "5. Only restart services (e.g. pm2 restart) AFTER build and tests succeed, and verify status.",
     "6. Never run destructive commands (rm -rf, DROP TABLE, disk wipes) and never expose secrets.",
     "7. When finished, provide a concise summary listing files changed, commands verified, and final status.",
   ].join("\n");
@@ -223,13 +240,7 @@ interface NormalizedTurn {
   rawAssistantMsg: any;
 }
 
-async function callGeminiTurn(
-  apiKey: string,
-  model: string,
-  systemPrompt: string,
-  contents: any[],
-  signal?: AbortSignal
-): Promise<NormalizedTurn> {
+async function callGeminiTurn(apiKey: string, model: string, systemPrompt: string, contents: any[], signal?: AbortSignal): Promise<NormalizedTurn> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const res = await fetch(url, {
     method: "POST",
@@ -253,29 +264,54 @@ async function callGeminiTurn(
     .map((p, idx) => ({
       id: `gem_tc_${Date.now()}_${idx}`,
       name: String(p.functionCall.name || ""),
-      args: (p.functionCall.args && typeof p.functionCall.args === "object") ? p.functionCall.args : {},
+      args: p.functionCall.args && typeof p.functionCall.args === "object" ? p.functionCall.args : {},
     }));
 
-  return {
-    text,
-    toolCalls,
-    rawAssistantMsg: candidate || { role: "model", parts: [{ text }] },
-  };
+  return { text, toolCalls, rawAssistantMsg: candidate || { role: "model", parts: [{ text }] } };
 }
 
-async function callOpenAiTurn(
-  apiKey: string,
-  baseUrl: string,
-  model: string,
-  messages: any[],
-  signal?: AbortSignal
-): Promise<NormalizedTurn> {
-  const res = await fetch(`${baseUrl}/chat/completions`, {
+async function callClaudeTurn(apiKey: string, model: string, systemPrompt: string, messages: any[], signal?: AbortSignal): Promise<NormalizedTurn> {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
     },
+    signal,
+    body: JSON.stringify({
+      model,
+      max_tokens: 4096,
+      temperature: 0.2,
+      system: systemPrompt,
+      messages,
+      tools: TOOL_SPECS.map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.parameters,
+      })),
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error?.message || `Claude HTTP ${res.status}`);
+
+  const blocks: any[] = Array.isArray(data?.content) ? data.content : [];
+  const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
+  const toolCalls: NormalizedToolCall[] = blocks
+    .filter((b) => b.type === "tool_use")
+    .map((b) => ({
+      id: String(b.id || mkId("cl_tc")),
+      name: String(b.name || ""),
+      args: b.input && typeof b.input === "object" ? b.input : {},
+    }));
+
+  return { text, toolCalls, rawAssistantMsg: { role: "assistant", content: blocks } };
+}
+
+async function callOpenAiTurn(apiKey: string, baseUrl: string, model: string, messages: any[], signal?: AbortSignal): Promise<NormalizedTurn> {
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
     signal,
     body: JSON.stringify({
       model,
@@ -295,19 +331,20 @@ async function callOpenAiTurn(
   const toolCalls: NormalizedToolCall[] = (msg.tool_calls || []).map((tc: any) => {
     let parsed: Record<string, any> = {};
     try { parsed = JSON.parse(tc.function?.arguments || "{}"); } catch {}
-    return {
-      id: String(tc.id || mkId("oa_tc")),
-      name: String(tc.function?.name || ""),
-      args: parsed,
-    };
+    return { id: String(tc.id || mkId("oa_tc")), name: String(tc.function?.name || ""), args: parsed };
   });
 
   return { text, toolCalls, rawAssistantMsg: msg };
 }
 
-export async function rollbackAgentSnapshot(sessionId: string, workspaceDir: string, snapshotTag: string): Promise<{ ok: boolean; output: string }> {
+export async function rollbackAgentSnapshot(
+  sessionId: string,
+  workspaceDir: string,
+  snapshotTag: string,
+  target: AgentTarget = "vps"
+): Promise<{ ok: boolean; output: string }> {
   const cmd = `cd ${sq(workspaceDir)} && git reset --hard ${sq(snapshotTag)} 2>&1`;
-  const r = await execCommand(sessionId, cmd, 20000);
+  const r = target === "localhost" ? await execLocalCommand(cmd, 20000) : await execCommand(sessionId, cmd, 20000);
   return { ok: r.exitCode === 0, output: (r.stdout || r.stderr || "").trim() };
 }
 
@@ -321,29 +358,28 @@ export async function runAutonomousAgent(params: {
 }): Promise<{ finalSummary: string; stepsExecuted: number; editsMade: number; context: AgentSessionContext }> {
   const { sessionId, goal, config, callbacks, signal, priorContext } = params;
   const maxSteps = Math.min(25, Math.max(4, config.maxSteps ?? 18));
-  const ws = (config.workspaceDir || "~").trim() || "~";
+  const target: AgentTarget = config.target || "vps";
+  const ws = (config.workspaceDir || (target === "localhost" ? "/root" : "~")).trim() || "~";
+
+  const runShell = async (cmd: string, timeoutMs: number) => {
+    if (target === "localhost") {
+      if (signal?.aborted) throw new Error("Command cancelled.");
+      return execLocalCommand(cmd, timeoutMs);
+    }
+    return execCommand(sessionId, cmd, timeoutMs, signal);
+  };
 
   const creds = await getAgentCredentials(config.provider);
   if (!creds.apiKey) {
-    throw new Error(
-      config.provider === "gemini"
-        ? "Google Gemini API key is not configured. Tap Connect Provider to add it."
-        : "OpenAI API key is not configured. Tap Connect Provider to add it."
-    );
+    throw new Error(`API key for ${config.provider} is not configured. Tap Sign In to add your own key.`);
   }
 
-  const systemPrompt = buildSystemPrompt(ws);
+  const systemPrompt = buildSystemPrompt(ws, target);
   const safeGoal = redactSecrets(goal.trim());
-  const geminiContents: any[] = [
-    ...(priorContext?.geminiContents || []),
-    { role: "user", parts: [{ text: safeGoal }] },
-  ];
+  const geminiContents: any[] = [...(priorContext?.geminiContents || []), { role: "user", parts: [{ text: safeGoal }] }];
   const priorOa = (priorContext?.openAiMessages || []).filter((m) => m.role !== "system");
-  const openAiMessages: any[] = [
-    { role: "system", content: systemPrompt },
-    ...priorOa,
-    { role: "user", content: safeGoal },
-  ];
+  const openAiMessages: any[] = [{ role: "system", content: systemPrompt }, ...priorOa, { role: "user", content: safeGoal }];
+  const claudeMessages: any[] = [...(priorContext?.claudeMessages || []), { role: "user", content: safeGoal }];
 
   let stepsExecuted = 0;
   let editsMade = 0;
@@ -356,21 +392,13 @@ export async function runAutonomousAgent(params: {
     const tag = `mshellmate-pre-${Date.now()}`;
     const snapCmd = `cd ${sq(ws)} && if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git add -A && git commit -m "chore: mshellmate agent snapshot" --allow-empty >/dev/null 2>&1 && git tag -f ${sq(tag)} && echo "TAG:${tag}"; else echo "NO_GIT"; fi`;
     try {
-      const r = await execCommand(sessionId, snapCmd, 15000, signal);
+      const r = await runShell(snapCmd, 15000);
       const m = r.stdout.match(/TAG:([A-Za-z0-9_-]+)/);
       if (m?.[1]) {
         callbacks.onRollbackAvailable?.(m[1]);
-        callbacks.onStep({
-          id: mkId("snap"),
-          ts: Date.now(),
-          kind: "status",
-          title: `Safety snapshot saved (${m[1]})`,
-          status: "ok",
-        });
+        callbacks.onStep({ id: mkId("snap"), ts: Date.now(), kind: "status", title: `Safety snapshot saved (${m[1]})`, status: "ok" });
       }
-    } catch {
-      // Non-fatal if workspace is not a git repo
-    }
+    } catch {}
   };
 
   for (let step = 1; step <= maxSteps; step++) {
@@ -389,6 +417,8 @@ export async function runAutonomousAgent(params: {
     const turn =
       config.provider === "gemini"
         ? await callGeminiTurn(creds.apiKey, config.model, systemPrompt, geminiContents, signal)
+        : config.provider === "claude"
+        ? await callClaudeTurn(creds.apiKey, config.model, systemPrompt, claudeMessages, signal)
         : await callOpenAiTurn(creds.apiKey, config.customBaseUrl || creds.baseUrl, config.model, openAiMessages, signal);
 
     callbacks.onUpdateStep(thinkId, {
@@ -398,22 +428,17 @@ export async function runAutonomousAgent(params: {
     });
 
     if (config.provider === "gemini") geminiContents.push(turn.rawAssistantMsg);
+    else if (config.provider === "claude") claudeMessages.push(turn.rawAssistantMsg);
     else openAiMessages.push(turn.rawAssistantMsg);
 
     if (turn.toolCalls.length === 0) {
       finalSummary = turn.text || "Task completed.";
-      callbacks.onStep({
-        id: mkId("sum"),
-        ts: Date.now(),
-        kind: "summary",
-        title: "Agent Summary",
-        detail: finalSummary,
-        status: "ok",
-      });
+      callbacks.onStep({ id: mkId("sum"), ts: Date.now(), kind: "summary", title: "Agent Summary", detail: finalSummary, status: "ok" });
       break;
     }
 
     const geminiToolResponses: any[] = [];
+    const claudeToolResults: any[] = [];
 
     for (const tc of turn.toolCalls) {
       if (signal?.aborted) throw new Error("Agent run stopped by user.");
@@ -425,16 +450,14 @@ export async function runAutonomousAgent(params: {
           const rel = String(tc.args.path || ".");
           const depth = Math.min(4, Math.max(1, Number(tc.args.maxDepth || 3)));
           callbacks.onStep({ id: stepId, ts: Date.now(), kind: "tool", toolName: tc.name, title: `List files: ${rel}`, status: "running" });
-          const cmd = `cd ${sq(ws)} && find ${sq(rel)} -maxdepth ${depth} -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/dist/*' 2>&1 | sort | head -n 200`;
-          const r = await execCommand(sessionId, cmd, 15000, signal);
+          const r = await runShell(`cd ${sq(ws)} && find ${sq(rel)} -maxdepth ${depth} -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/dist/*' 2>&1 | sort | head -n 200`, 15000);
           toolResult = { exitCode: r.exitCode, files: clipOutput(r.stdout || r.stderr, 8000) };
           callbacks.onUpdateStep(stepId, { status: r.exitCode === 0 ? "ok" : "warn", exitCode: r.exitCode, detail: clipOutput(r.stdout || r.stderr, 2000) });
         } else if (tc.name === "search_code") {
           const q = String(tc.args.query || "");
           const rel = String(tc.args.path || ".");
           callbacks.onStep({ id: stepId, ts: Date.now(), kind: "tool", toolName: tc.name, title: `Search: "${q}" in ${rel}`, status: "running" });
-          const cmd = `cd ${sq(ws)} && grep -rn --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist -E ${sq(q)} ${sq(rel)} 2>&1 | head -n 80`;
-          const r = await execCommand(sessionId, cmd, 15000, signal);
+          const r = await runShell(`cd ${sq(ws)} && grep -rn --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist -E ${sq(q)} ${sq(rel)} 2>&1 | head -n 80`, 15000);
           toolResult = { exitCode: r.exitCode, matches: clipOutput(r.stdout || r.stderr || "(no matches)", 8000) };
           callbacks.onUpdateStep(stepId, { status: "ok", exitCode: r.exitCode, detail: clipOutput(r.stdout || "(no matches)", 2000) });
         } else if (tc.name === "read_file") {
@@ -442,15 +465,14 @@ export async function runAutonomousAgent(params: {
           const s = Math.max(1, Number(tc.args.startLine || 1));
           const e = Math.min(s + 299, Math.max(s, Number(tc.args.endLine || s + 249)));
           callbacks.onStep({ id: stepId, ts: Date.now(), kind: "tool", toolName: tc.name, title: `Read ${p} (L${s}-${e})`, filePath: p, status: "running" });
-          const cmd = `cd ${sq(ws)} && nl -ba ${sq(p)} 2>&1 | sed -n '${s},${e}p'`;
-          const r = await execCommand(sessionId, cmd, 15000, signal);
+          const r = await runShell(`cd ${sq(ws)} && nl -ba ${sq(p)} 2>&1 | sed -n '${s},${e}p'`, 15000);
           toolResult = { exitCode: r.exitCode, path: p, range: `${s}-${e}`, content: clipOutput(r.stdout || r.stderr, 14000) };
           callbacks.onUpdateStep(stepId, { status: r.exitCode === 0 ? "ok" : "error", exitCode: r.exitCode, detail: clipOutput(r.stdout || r.stderr, 1500) });
         } else if (tc.name === "write_file" || tc.name === "patch_file") {
           const p = String(tc.args.path || "");
           callbacks.onStep({ id: stepId, ts: Date.now(), kind: "tool", toolName: tc.name, title: `${tc.name === "patch_file" ? "Patch" : "Write"} ${p}`, filePath: p, status: "waiting" });
 
-          const curRes = await execCommand(sessionId, `cd ${sq(ws)} && if [ -f ${sq(p)} ]; then cat ${sq(p)}; fi`, 15000, signal);
+          const curRes = await runShell(`cd ${sq(ws)} && if [ -f ${sq(p)} ]; then cat ${sq(p)}; fi`, 15000);
           const before = curRes.stdout || "";
           let after = "";
 
@@ -462,7 +484,6 @@ export async function runAutonomousAgent(params: {
             if (!findStr || !before.includes(findStr)) {
               toolResult = { ok: false, error: "Target snippet not found in file. Read the exact file lines first." };
               callbacks.onUpdateStep(stepId, { status: "error", detail: toolResult.error });
-              after = "";
             } else {
               after = before.replace(findStr, repStr);
             }
@@ -473,24 +494,17 @@ export async function runAutonomousAgent(params: {
             let approved = config.mode === "auto";
             if (!approved) {
               approved = await callbacks.onRequestApproval({
-                id: stepId,
-                toolName: tc.name,
-                title: `${tc.name === "patch_file" ? "Patch" : "Write"} ${p}`,
-                filePath: p,
-                riskLevel: "safe",
-                riskReasons: [],
-                diff,
+                id: stepId, toolName: tc.name, title: `${tc.name === "patch_file" ? "Patch" : "Write"} ${p}`,
+                filePath: p, riskLevel: "safe", riskReasons: [], diff,
               });
             }
-
             if (!approved) {
               toolResult = { ok: false, rejected: true, error: "User rejected this file edit." };
               callbacks.onUpdateStep(stepId, { status: "warn", detail: "Rejected by user.", diff });
             } else {
               await ensureSnapshot();
               const b64 = toBase64Utf8(after);
-              const writeCmd = `cd ${sq(ws)} && mkdir -p "$(dirname ${sq(p)})" && printf '%s' ${sq(b64)} | base64 -d > ${sq(p)}`;
-              const wr = await execCommand(sessionId, writeCmd, 20000, signal);
+              const wr = await runShell(`cd ${sq(ws)} && mkdir -p "$(dirname ${sq(p)})" && printf '%s' ${sq(b64)} | base64 -d > ${sq(p)}`, 20000);
               if (wr.exitCode === 0) {
                 editsMade++;
                 toolResult = { ok: true, path: p, bytes: after.length };
@@ -508,25 +522,13 @@ export async function runAutonomousAgent(params: {
           const destructive = detectDestructiveCommand(rawCmd);
           const isCritical = risk.level === "critical" || destructive.length > 0;
 
-          callbacks.onStep({
-            id: stepId,
-            ts: Date.now(),
-            kind: "tool",
-            toolName: tc.name,
-            title: `Run: ${rawCmd.slice(0, 72)}`,
-            detail: rawCmd,
-            status: "waiting",
-          });
+          callbacks.onStep({ id: stepId, ts: Date.now(), kind: "tool", toolName: tc.name, title: `Run: ${rawCmd.slice(0, 72)}`, detail: rawCmd, status: "waiting" });
 
-          // Destructive commands ALWAYS require explicit user approval, even in Full-Auto mode
           let approved = config.mode === "auto" && !isCritical;
           if (!approved) {
             approved = await callbacks.onRequestApproval({
-              id: stepId,
-              toolName: tc.name,
-              title: isCritical ? "Critical Command Approval" : "Approve Shell Command",
-              command: rawCmd,
-              riskLevel: isCritical ? "critical" : risk.level,
+              id: stepId, toolName: tc.name, title: isCritical ? "Critical Command Approval" : "Approve Shell Command",
+              command: rawCmd, riskLevel: isCritical ? "critical" : risk.level,
               riskReasons: [...risk.reasons, ...destructive.map((d) => `Matched pattern: ${d}`)],
             });
           }
@@ -536,15 +538,10 @@ export async function runAutonomousAgent(params: {
             callbacks.onUpdateStep(stepId, { status: "warn", detail: `Rejected: ${rawCmd}` });
           } else {
             callbacks.onUpdateStep(stepId, { status: "running" });
-            const wrapped = `cd ${sq(ws)} && ${rawCmd}`;
-            const r = await execCommand(sessionId, wrapped, timeoutSec * 1000, signal);
+            const r = await runShell(`cd ${sq(ws)} && ${rawCmd}`, timeoutSec * 1000);
             const combined = clipOutput([r.stdout, r.stderr].filter(Boolean).join("\n"), 9000);
             toolResult = { exitCode: r.exitCode, stdout: clipOutput(r.stdout, 6000), stderr: clipOutput(r.stderr, 4000) };
-            callbacks.onUpdateStep(stepId, {
-              status: r.exitCode === 0 ? "ok" : "error",
-              exitCode: r.exitCode,
-              detail: combined || "(no output)",
-            });
+            callbacks.onUpdateStep(stepId, { status: r.exitCode === 0 ? "ok" : "error", exitCode: r.exitCode, detail: combined || "(no output)" });
           }
         } else {
           toolResult = { ok: false, error: `Unknown tool: ${tc.name}` };
@@ -558,20 +555,18 @@ export async function runAutonomousAgent(params: {
       }
 
       if (config.provider === "gemini") {
-        geminiToolResponses.push({
-          functionResponse: { name: tc.name, response: toolResult },
-        });
+        geminiToolResponses.push({ functionResponse: { name: tc.name, response: toolResult } });
+      } else if (config.provider === "claude") {
+        claudeToolResults.push({ type: "tool_result", tool_use_id: tc.id, content: JSON.stringify(toolResult) });
       } else {
-        openAiMessages.push({
-          role: "tool",
-          tool_call_id: tc.id,
-          content: JSON.stringify(toolResult),
-        });
+        openAiMessages.push({ role: "tool", tool_call_id: tc.id, content: JSON.stringify(toolResult) });
       }
     }
 
     if (config.provider === "gemini" && geminiToolResponses.length > 0) {
       geminiContents.push({ role: "user", parts: geminiToolResponses });
+    } else if (config.provider === "claude" && claudeToolResults.length > 0) {
+      claudeMessages.push({ role: "user", content: claudeToolResults });
     }
   }
 
@@ -580,5 +575,5 @@ export async function runAutonomousAgent(params: {
     callbacks.onStep({ id: mkId("cap"), ts: Date.now(), kind: "status", title: finalSummary, status: "warn" });
   }
 
-  return { finalSummary, stepsExecuted, editsMade, context: trimContext({ geminiContents, openAiMessages }) };
+  return { finalSummary, stepsExecuted, editsMade, context: trimContext({ geminiContents, openAiMessages, claudeMessages }) };
 }

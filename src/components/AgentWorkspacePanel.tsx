@@ -36,12 +36,15 @@ interface Props {
 }
 
 const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-pro"] as const;
+const CLAUDE_MODELS = ["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022"] as const;
 const OPENAI_MODELS = ["gpt-4.1-mini", "gpt-4.1", "o4-mini"] as const;
+const PROVIDERS: AgentProvider[] = ["gemini", "claude", "openai"];
 
 export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
   const [provider, setProvider] = useState<AgentProvider>("gemini");
   const [model, setModel] = useState<string>("gemini-2.5-flash");
   const [mode, setMode] = useState<AgentExecutionMode>("review");
+  const [target, setTarget] = useState<"vps" | "localhost">("vps");
   const [workspaceDir, setWorkspaceDir] = useState("~");
   const [goal, setGoal] = useState("");
 
@@ -82,7 +85,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
       setHasKey(Boolean(c.apiKey));
       setApiKeyInput(c.apiKey);
       if (provider === "openai") setBaseUrlInput(c.baseUrl);
-      setModel(provider === "gemini" ? GEMINI_MODELS[0] : OPENAI_MODELS[0]);
+      setModel(provider === "gemini" ? GEMINI_MODELS[0] : provider === "claude" ? CLAUDE_MODELS[0] : OPENAI_MODELS[0]);
     })();
   }, [provider]);
 
@@ -132,7 +135,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
     await saveAgentCredentials(provider, apiKeyInput.trim(), provider === "openai" ? baseUrlInput.trim() : undefined);
     setHasKey(true);
     setShowAuthCard(false);
-    Alert.alert("Connected", `${provider === "gemini" ? "Google Gemini" : "OpenAI"} credentials saved in Android Keystore.`);
+    Alert.alert("Connected", `${provider === "gemini" ? "Google Gemini" : provider === "claude" ? "Anthropic Claude" : "OpenAI / Custom"} API key saved in Android Keystore.`);
   };
 
   const resolveApproval = (decision: boolean) => {
@@ -158,7 +161,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
           text: "Rollback",
           style: "destructive",
           onPress: async () => {
-            const r = await rollbackAgentSnapshot(sessionId, workspaceDir, snapshotTag);
+            const r = await rollbackAgentSnapshot(sessionId || "local", workspaceDir, snapshotTag, target);
             Alert.alert(r.ok ? "Rolled Back" : "Rollback Failed", r.output || (r.ok ? "Workspace restored." : "Error"));
             if (r.ok) setSnapshotTag(null);
           },
@@ -170,8 +173,8 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
   const handleStartAgent = async (customGoal?: string) => {
     const task = (customGoal ?? goal).trim();
     if (!task) return;
-    if (!sessionId) {
-      Alert.alert("VPS Not Connected", "Connect to a host from the Hosts tab first.");
+    if (target === "vps" && !sessionId) {
+      Alert.alert("VPS Not Connected", "Connect to a host from the Hosts tab or switch Target to Localhost.");
       return;
     }
     if (!hasKey) {
@@ -200,12 +203,13 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
     let nextCtx = agentCtx;
     try {
       const result = await runAutonomousAgent({
-        sessionId,
+        sessionId: sessionId || "localhost",
         goal: task,
         config: {
           provider,
           model,
           mode,
+          target,
           workspaceDir,
           customBaseUrl: provider === "openai" ? baseUrlInput : undefined,
         },
@@ -267,7 +271,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
   };
 
   const cycleModel = () => {
-    const list = provider === "gemini" ? GEMINI_MODELS : OPENAI_MODELS;
+    const list = provider === "gemini" ? GEMINI_MODELS : provider === "claude" ? CLAUDE_MODELS : OPENAI_MODELS;
     const idx = list.indexOf(model as never);
     setModel(list[(idx + 1) % list.length] ?? list[0]);
   };
@@ -300,12 +304,28 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
 
         <View style={styles.controlsRow}>
           <TouchableOpacity
-            style={styles.pill}
-            onPress={() => setProvider(provider === "gemini" ? "openai" : "gemini")}
+            style={[styles.pill, target === "localhost" && styles.pillAuto]}
+            onPress={() => {
+              const next = target === "vps" ? "localhost" : "vps";
+              setTarget(next);
+              setWorkspaceDir(next === "localhost" ? "/root" : "~");
+            }}
             disabled={running}
           >
-            <Ionicons name="logo-google" size={14} color="#E2E8F0" />
-            <Text style={styles.pillTxt}>{provider === "gemini" ? "Google Gemini" : "OpenAI / Codex"}</Text>
+            <Ionicons name={target === "localhost" ? "phone-portrait-outline" : "server-outline"} size={14} color="#FFF" />
+            <Text style={styles.pillTxt}>{target === "localhost" ? "Target: Localhost" : "Target: VPS"}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.pill}
+            onPress={() => {
+              const idx = PROVIDERS.indexOf(provider);
+              setProvider(PROVIDERS[(idx + 1) % PROVIDERS.length] ?? "gemini");
+            }}
+            disabled={running}
+          >
+            <Ionicons name="sparkles-outline" size={14} color="#E2E8F0" />
+            <Text style={styles.pillTxt}>{provider === "gemini" ? "Google Gemini" : provider === "claude" ? "Anthropic Claude" : "OpenAI / Custom"}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity style={styles.pill} onPress={cycleModel} disabled={running}>
@@ -389,7 +409,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
       {showAuthCard || !hasKey ? (
         <View style={styles.authCard}>
           <Text style={styles.authTitle}>
-            {provider === "gemini" ? "Connect Google Gemini Agent" : "Connect OpenAI / Codex Agent"}
+            {provider === "gemini" ? "Connect Google Gemini (BYOK)" : provider === "claude" ? "Connect Anthropic Claude (BYOK)" : "Connect OpenAI / Custom (BYOK)"}
           </Text>
           <Text style={styles.authSub}>
             {provider === "gemini"
@@ -402,7 +422,15 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
               onPress={() => void Linking.openURL("https://aistudio.google.com/apikey")}
             >
               <Ionicons name="open-outline" size={15} color="#C4B5FD" />
-              <Text style={styles.linkTxt}>Sign in & Get Google Gemini Key</Text>
+              <Text style={styles.linkTxt}>Get Free Google Gemini API Key</Text>
+            </TouchableOpacity>
+          ) : provider === "claude" ? (
+            <TouchableOpacity
+              style={styles.linkBtn}
+              onPress={() => void Linking.openURL("https://console.anthropic.com/settings/keys")}
+            >
+              <Ionicons name="open-outline" size={15} color="#C4B5FD" />
+              <Text style={styles.linkTxt}>Get Anthropic Claude API Key</Text>
             </TouchableOpacity>
           ) : (
             <TextInput
@@ -418,7 +446,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
           <TextInput
             value={apiKeyInput}
             onChangeText={setApiKeyInput}
-            placeholder={provider === "gemini" ? "AIza..." : "sk-..."}
+            placeholder={provider === "gemini" ? "AIza..." : provider === "claude" ? "sk-ant-..." : "sk-..."}
             placeholderTextColor="#64748B"
             secureTextEntry
             style={styles.input}
@@ -575,9 +603,9 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
           </TouchableOpacity>
         ) : (
           <TouchableOpacity
-            style={[styles.runBtn, (!sessionId || !goal.trim()) && { opacity: 0.45 }]}
+            style={[styles.runBtn, ((target === "vps" && !sessionId) || !goal.trim()) && { opacity: 0.45 }]}
             onPress={() => void handleStartAgent()}
-            disabled={!sessionId || !goal.trim()}
+            disabled={(target === "vps" && !sessionId) || !goal.trim()}
           >
             <Ionicons name="play-outline" size={18} color="#FFF" />
             <Text style={styles.primaryTxt}>Run</Text>
