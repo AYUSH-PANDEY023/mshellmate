@@ -26,6 +26,26 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     private val shells = ConcurrentHashMap<String, ChannelShell>()
     private val shellWriters = ConcurrentHashMap<String, OutputStream>()
     private val sftpChannels = ConcurrentHashMap<String, ChannelSftp>()
+    private val sftpLocks = ConcurrentHashMap<String, Any>()
+
+    private fun errMsg(e: Throwable): String =
+        e.message?.takeIf { it.isNotBlank() } ?: "${e.javaClass.simpleName}: SFTP operation failed"
+
+    private fun <T> withSftp(sessionId: String, block: (ChannelSftp) -> T): T {
+        val lock = sftpLocks.computeIfAbsent(sessionId) { Any() }
+        synchronized(lock) {
+            val ch = getSftp(sessionId)
+            try {
+                return block(ch)
+            } catch (e: Throwable) {
+                if (e is IndexOutOfBoundsException || !ch.isConnected) {
+                    try { ch.disconnect() } catch (_: Throwable) {}
+                    sftpChannels.remove(sessionId)
+                }
+                throw e
+            }
+        }
+    }
     private val executor = Executors.newCachedThreadPool()
 
     private fun emit(event: String, params: WritableMap) {
@@ -307,33 +327,32 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpList(sessionId: String, remotePath: String, promise: Promise) {
         executor.execute {
             try {
-                val sftp = getSftp(sessionId)
-                val target = if (remotePath.isBlank()) sftp.home else remotePath
-                @Suppress("UNCHECKED_CAST")
-                val list = sftp.ls(target) as Vector<ChannelSftp.LsEntry>
-                val arr = Arguments.createArray()
-                for (entry in list) {
-                    val name = entry.filename
-                    if (name == "." || name == "..") continue
-                    val attrs = entry.attrs
-                    val fullPath = if (target.endsWith("/")) "$target$name" else "$target/$name"
-                    arr.pushMap(Arguments.createMap().apply {
-                        putString("name", name)
-                        putString("path", fullPath)
-                        putBoolean("isDir", attrs.isDir)
-                        putDouble("size", attrs.size.toDouble())
-                        putDouble("mtime", attrs.mTime.toDouble() * 1000.0)
-                        putString("permissions", attrs.permissionsString)
-                        putString("permissionsOctal", Integer.toOctalString(attrs.permissions and 0xFFF))
-                        putInt("uid", attrs.uId)
-                        putInt("gid", attrs.gId)
+                withSftp(sessionId) { sftp ->
+                    val target = if (remotePath.isBlank()) sftp.home else remotePath
+                    @Suppress("UNCHECKED_CAST")
+                    val list = sftp.ls(target) as Vector<ChannelSftp.LsEntry>
+                    val arr = Arguments.createArray()
+                    for (entry in list) {
+                        val name = entry.filename
+                        if (name == "." || name == "..") continue
+                        val attrs = entry.attrs
+                        val fullPath = if (target.endsWith("/")) "$target$name" else "$target/$name"
+                        arr.pushMap(Arguments.createMap().apply {
+                            putString("name", name)
+                            putString("path", fullPath)
+                            putBoolean("isDir", attrs.isDir)
+                            putDouble("size", attrs.size.toDouble())
+                            putDouble("mtime", attrs.mTime.toDouble() * 1000.0)
+                            putString("permissions", attrs.permissionsString ?: "")
+                            putInt("permInt", attrs.permissions)
+                        })
+                    }
+                    promise.resolve(Arguments.createMap().apply {
+                        putString("cwd", target)
+                        putArray("entries", arr)
                     })
                 }
-                promise.resolve(Arguments.createMap().apply {
-                    putString("cwd", target)
-                    putArray("entries", arr)
-                })
-            } catch (e: Throwable) { promise.reject("SFTP_LIST_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_LIST_ERR", errMsg(e), e) }
         }
     }
 
@@ -341,37 +360,37 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpStat(sessionId: String, remotePath: String, promise: Promise) {
         executor.execute {
             try {
-                val attrs = getSftp(sessionId).stat(remotePath)
+                val attrs = withSftp(sessionId) { it.stat(remotePath) }
                 promise.resolve(Arguments.createMap().apply {
                     putDouble("size", attrs.size.toDouble())
                     putDouble("mtime", attrs.mTime.toDouble() * 1000.0)
                     putString("permissionsOctal", Integer.toOctalString(attrs.permissions and 0xFFF))
                 })
-            } catch (e: Throwable) { promise.reject("SFTP_STAT_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_STAT_ERR", errMsg(e), e) }
         }
     }
 
     @ReactMethod
     fun sftpMkdir(sessionId: String, remotePath: String, promise: Promise) {
         executor.execute {
-            try { getSftp(sessionId).mkdir(remotePath); promise.resolve(true) }
-            catch (e: Throwable) { promise.reject("SFTP_MKDIR_ERR", e.message, e) }
+            try { withSftp(sessionId) { it.mkdir(remotePath) }; promise.resolve(true) }
+            catch (e: Throwable) { promise.reject("SFTP_MKDIR_ERR", errMsg(e), e) }
         }
     }
 
     @ReactMethod
     fun sftpCreateFile(sessionId: String, remotePath: String, promise: Promise) {
         executor.execute {
-            try { getSftp(sessionId).put(ByteArrayInputStream(ByteArray(0)), remotePath); promise.resolve(true) }
-            catch (e: Throwable) { promise.reject("SFTP_CREATE_ERR", e.message, e) }
+            try { withSftp(sessionId) { it.put(ByteArrayInputStream(ByteArray(0)), remotePath) }; promise.resolve(true) }
+            catch (e: Throwable) { promise.reject("SFTP_CREATE_ERR", errMsg(e), e) }
         }
     }
 
     @ReactMethod
     fun sftpRename(sessionId: String, oldPath: String, newPath: String, promise: Promise) {
         executor.execute {
-            try { getSftp(sessionId).rename(oldPath, newPath); promise.resolve(true) }
-            catch (e: Throwable) { promise.reject("SFTP_RENAME_ERR", e.message, e) }
+            try { withSftp(sessionId) { it.rename(oldPath, newPath) }; promise.resolve(true) }
+            catch (e: Throwable) { promise.reject("SFTP_RENAME_ERR", errMsg(e), e) }
         }
     }
 
@@ -390,16 +409,16 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun sftpDelete(sessionId: String, remotePath: String, isDir: Boolean, promise: Promise) {
         executor.execute {
-            try { deleteRecursive(getSftp(sessionId), remotePath, isDir); promise.resolve(true) }
-            catch (e: Throwable) { promise.reject("SFTP_DEL_ERR", e.message, e) }
+            try { withSftp(sessionId) { deleteRecursive(it, remotePath, isDir) }; promise.resolve(true) }
+            catch (e: Throwable) { promise.reject("SFTP_DEL_ERR", errMsg(e), e) }
         }
     }
 
     @ReactMethod
     fun sftpChmod(sessionId: String, remotePath: String, octalMode: String, promise: Promise) {
         executor.execute {
-            try { getSftp(sessionId).chmod(Integer.parseInt(octalMode, 8), remotePath); promise.resolve(true) }
-            catch (e: Throwable) { promise.reject("SFTP_CHMOD_ERR", e.message, e) }
+            try { withSftp(sessionId) { it.chmod(Integer.parseInt(octalMode, 8), remotePath) }; promise.resolve(true) }
+            catch (e: Throwable) { promise.reject("SFTP_CHMOD_ERR", errMsg(e), e) }
         }
     }
 
@@ -407,19 +426,20 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpReadText(sessionId: String, remotePath: String, maxBytes: Int, promise: Promise) {
         executor.execute {
             try {
-                val sftp = getSftp(sessionId)
-                val attrs = sftp.stat(remotePath)
-                if (attrs.size > maxBytes) {
-                    promise.reject("FILE_TOO_LARGE", "File exceeds $maxBytes bytes")
-                    return@execute
+                withSftp(sessionId) { sftp ->
+                    val attrs = sftp.stat(remotePath)
+                    if (attrs.size > maxBytes) {
+                        promise.reject("FILE_TOO_LARGE", "File exceeds $maxBytes bytes")
+                        return@withSftp
+                    }
+                    val out = ByteArrayOutputStream()
+                    sftp.get(remotePath, out)
+                    promise.resolve(Arguments.createMap().apply {
+                        putString("content", out.toString("UTF-8"))
+                        putDouble("mtime", attrs.mTime.toDouble() * 1000.0)
+                    })
                 }
-                val out = ByteArrayOutputStream()
-                sftp.get(remotePath, out)
-                promise.resolve(Arguments.createMap().apply {
-                    putString("content", out.toString("UTF-8"))
-                    putDouble("mtime", attrs.mTime.toDouble() * 1000.0)
-                })
-            } catch (e: Throwable) { promise.reject("SFTP_READ_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_READ_ERR", errMsg(e), e) }
         }
     }
 
@@ -427,11 +447,12 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     fun sftpWriteText(sessionId: String, remotePath: String, content: String, promise: Promise) {
         executor.execute {
             try {
-                val sftp = getSftp(sessionId)
-                sftp.put(ByteArrayInputStream(content.toByteArray(Charsets.UTF_8)), remotePath, ChannelSftp.OVERWRITE)
-                val attrs = sftp.stat(remotePath)
-                promise.resolve(Arguments.createMap().apply { putDouble("mtime", attrs.mTime.toDouble() * 1000.0) })
-            } catch (e: Throwable) { promise.reject("SFTP_WRITE_ERR", e.message, e) }
+                withSftp(sessionId) { sftp ->
+                    sftp.put(ByteArrayInputStream(content.toByteArray(Charsets.UTF_8)), remotePath, ChannelSftp.OVERWRITE)
+                    val attrs = sftp.stat(remotePath)
+                    promise.resolve(Arguments.createMap().apply { putDouble("mtime", attrs.mTime.toDouble() * 1000.0) })
+                }
+            } catch (e: Throwable) { promise.reject("SFTP_WRITE_ERR", errMsg(e), e) }
         }
     }
 
@@ -461,7 +482,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                 val mode = if (resume) ChannelSftp.RESUME else ChannelSftp.OVERWRITE
                 getSftp(sessionId).put(cleanLocal, remotePath, progressMonitor(transferId), mode)
                 promise.resolve(true)
-            } catch (e: Throwable) { promise.reject("SFTP_UPLOAD_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_UPLOAD_ERR", errMsg(e), e) }
         }
     }
 
@@ -474,7 +495,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                 val mode = if (resume) ChannelSftp.RESUME else ChannelSftp.OVERWRITE
                 getSftp(sessionId).get(remotePath, cleanLocal, progressMonitor(transferId), mode)
                 promise.resolve(true)
-            } catch (e: Throwable) { promise.reject("SFTP_DL_ERR", e.message, e) }
+            } catch (e: Throwable) { promise.reject("SFTP_DL_ERR", errMsg(e), e) }
         }
     }
 
