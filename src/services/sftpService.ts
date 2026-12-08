@@ -158,12 +158,14 @@ export async function downloadFile(sessionId: string, transferId: string, remote
   await ShellMateSsh.sftpDownload(sessionId, transferId, remotePath, localPath, resume);
 }
 
-export async function readRemoteText(sessionId: string, remotePath: string, maxBytes = 1024 * 1024): Promise<{ content: string; mtime: number }> {
+export async function readRemoteText(sessionId: string, remotePath: string, maxBytes = 1024 * 1024): Promise<{ content: string; mtime: number; revision: string }> {
   return ShellMateSsh.sftpReadText(sessionId, remotePath, maxBytes);
 }
 
-export async function writeRemoteText(sessionId: string, remotePath: string, content: string): Promise<{ mtime: number }> {
-  return ShellMateSsh.sftpWriteText(sessionId, remotePath, content);
+export async function writeRemoteText(
+  sessionId: string, remotePath: string, content: string, expectedRevision: string | null = null, autoBackup = false
+): Promise<{ mtime: number; revision: string; backupCreated: boolean }> {
+  return ShellMateSsh.sftpWriteText(sessionId, remotePath, content, expectedRevision, autoBackup);
 }
 
 export async function statRemote(sessionId: string, remotePath: string): Promise<{ size: number; mtime: number; permissionsOctal: string }> {

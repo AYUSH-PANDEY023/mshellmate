@@ -1,4 +1,10 @@
 import { getDb } from "./database";
+import type { AgentCheckpoint, AgentTarget } from "./agentRollbackService";
+
+export interface AgentRunBinding {
+  target: AgentTarget;
+  hostIdentity: string;
+}
 import type { AgentProvider, AgentSessionContext, AgentStep } from "./agentService";
 
 export interface SavedAgentSession {
@@ -10,7 +16,8 @@ export interface SavedAgentSession {
   title: string;
   steps: AgentStep[];
   context: AgentSessionContext;
-  snapshotTag: string | null;
+  binding: AgentRunBinding | null;
+  checkpoint: AgentCheckpoint | null;
   updatedAt: number;
 }
 
@@ -54,7 +61,7 @@ export async function saveAgentSession(session: SavedAgentSession): Promise<void
       session.title.slice(0, 120),
       JSON.stringify(cappedSteps),
       JSON.stringify(session.context),
-      session.snapshotTag ?? null,
+      JSON.stringify({ binding: session.binding, checkpoint: session.checkpoint }),
       session.updatedAt,
     ]
   );
@@ -67,6 +74,7 @@ export async function listAgentSessions(limit = 20): Promise<SavedAgentSession[]
     [limit]
   );
   return rows.map((r) => ({
+    ...readRecovery(r.snapshot_tag),
     id: String(r.id),
     hostLabel: String(r.host_label || "VPS"),
     workspaceDir: String(r.workspace_dir || "~"),
@@ -75,9 +83,20 @@ export async function listAgentSessions(limit = 20): Promise<SavedAgentSession[]
     title: String(r.title || "Agent Session"),
     steps: JSON.parse(r.steps_json || "[]"),
     context: JSON.parse(r.context_json || '{"geminiContents":[],"openAiMessages":[]}'),
-    snapshotTag: r.snapshot_tag ? String(r.snapshot_tag) : null,
     updatedAt: Number(r.updated_at || Date.now()),
   }));
+}
+
+function readRecovery(value: unknown): Pick<SavedAgentSession, "binding" | "checkpoint"> {
+  if (typeof value === "string" && value.startsWith("{")) {
+    try {
+      const { binding, checkpoint } = JSON.parse(value);
+      if ((binding?.target === "vps" || binding?.target === "localhost") && typeof binding.hostIdentity === "string") {
+        return { binding, checkpoint: Array.isArray(checkpoint?.edits) ? checkpoint : null };
+      }
+    } catch {}
+  }
+  return { binding: null, checkpoint: null };
 }
 
 export async function deleteAgentSession(id: string): Promise<void> {

@@ -2,40 +2,29 @@ import { RemoteConflictError, saveRemoteFileWithSafety } from "@/services/editor
 import { NativeModules } from "react-native";
 
 jest.mock("react-native", () => ({
-  NativeModules: {
-    ShellMateSsh: {
-      stat: jest.fn(),
-      sftpStat: jest.fn(async () => ({ size: 100, mtime: 5000, permissionsOctal: "644" })),
-      sftpWriteText: jest.fn(async () => ({ mtime: 6000 })),
-      exec: jest.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })),
-    },
-  },
+  NativeModules: { ShellMateSsh: { sftpWriteText: jest.fn() } },
   NativeEventEmitter: jest.fn(() => ({ addListener: jest.fn() })),
 }));
 
+const request = {
+  sessionId: "s1", remotePath: "/etc/nginx/nginx.conf",
+  content: "worker_processes 1;", openedRevision: "original-version", autoBackup: true,
+};
+
 describe("ShellMate Editor Service", () => {
-  it("throws RemoteConflictError when remote mtime is newer", async () => {
-    await expect(
-      saveRemoteFileWithSafety({
-        sessionId: "s1",
-        remotePath: "/etc/nginx/nginx.conf",
-        content: "worker_processes 1;",
-        openedMtime: 1000,
-        autoBackup: true,
-      })
-    ).rejects.toThrow(RemoteConflictError);
+  it("passes the opened version and maps a native conflict", async () => {
+    NativeModules.ShellMateSsh.sftpWriteText.mockRejectedValueOnce({ code: "SFTP_EDIT_CONFLICT" });
+    await expect(saveRemoteFileWithSafety(request)).rejects.toThrow(RemoteConflictError);
+    expect(NativeModules.ShellMateSsh.sftpWriteText).toHaveBeenLastCalledWith(
+      "s1", request.remotePath, request.content, request.openedRevision, true
+    );
   });
 
-  it("creates .bak backup and writes when forceOverwrite is true", async () => {
-    const res = await saveRemoteFileWithSafety({
-      sessionId: "s1",
-      remotePath: "/etc/nginx/nginx.conf",
-      content: "worker_processes 2;",
-      openedMtime: 1000,
-      autoBackup: true,
-      forceOverwrite: true,
-    });
-    expect(res.mtime).toBe(6000);
-    expect(NativeModules.ShellMateSsh.exec).toHaveBeenCalledTimes(1);
+  it("keeps backup enabled during an approved overwrite and propagates storage failure", async () => {
+    NativeModules.ShellMateSsh.sftpWriteText.mockRejectedValueOnce(new Error("Backup failed"));
+    await expect(saveRemoteFileWithSafety({ ...request, forceOverwrite: true })).rejects.toThrow("Backup failed");
+    expect(NativeModules.ShellMateSsh.sftpWriteText).toHaveBeenLastCalledWith(
+      "s1", request.remotePath, request.content, null, true
+    );
   });
 });

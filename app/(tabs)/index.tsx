@@ -1,10 +1,11 @@
+import { useSettingsStore } from "@/store/useSettingsStore";
 import React, { useEffect, useMemo, useState } from "react";
 import { Alert, FlatList, Image, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { deleteHost, getHostMetaMap, listHosts, updateHostMeta, upsertHost, type HostMeta } from "@/services/database";
 import { SecureStorage } from "@/services/secureStorage";
-import { connectHost, generateKeyPair, startShell } from "@/services/sshService";
+import { connectHost, generateKeyPair, promptForHostKey, startShell } from "@/services/sshService";
 import { startKeepAliveService } from "@/services/opsManagerService";
 import { useAppStore } from "@/store/useAppStore";
 import { Button, Card, CenteredContainer, Chip, EmptyState, ResponsiveRow, Sheet } from "@/components/ui";
@@ -139,17 +140,10 @@ export default function HostsScreen() {
     addSession({ sessionId, hostId: item.id, label: item.label, status: "connecting" });
     router.navigate("/(tabs)/terminal");
     try {
-      await connectHost(sessionId, item, hosts, (p) =>
-        new Promise((resolve) => {
-          const title = p.status === "mismatch" ? "Host Key Changed" : "Verify Host Key";
-          Alert.alert(title, `SHA256 Fingerprint:\n${p.fingerprint}`, [
-            { text: "Disconnect", style: "cancel", onPress: () => resolve(false) },
-            { text: "Trust & Connect", onPress: () => resolve(true) },
-          ]);
-        })
-      );
+      const strict = useSettingsStore.getState().settings.connection.hostKeyPolicy === "strict";
+      const connected = await connectHost(sessionId, item, hosts, strict ? undefined : promptForHostKey);
       await startShell(sessionId, 80, 24);
-      updateSession(sessionId, { status: "connected" });
+      updateSession(sessionId, { status: "connected", fingerprint: connected.fingerprint });
       startKeepAliveService(item.label);
       void updateHostMeta(item.id, { lastConnectedAt: Date.now() }).then(setHostMeta);
     } catch (e: any) {

@@ -10,8 +10,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.security.MessageDigest
-import java.util.Properties
+import org.json.JSONObject
+import java.util.UUID
 import java.util.Vector
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -78,6 +80,83 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
         return "SHA256:" + Base64.encodeToString(digest, Base64.NO_WRAP or Base64.NO_PADDING)
     }
 
+    private class HostVerificationException(val code: String, message: String) : Exception(message)
+
+    private fun connectVerified(config: ReadableMap, dialHost: String, dialPort: Int, hop: String): Session {
+        val expected = config.getString("expectedFingerprint")
+        var failure: HostVerificationException? = null
+        val jsch = JSch()
+        jsch.setHostKeyRepository(object : HostKeyRepository {
+            override fun check(host: String, key: ByteArray): Int {
+                val fingerprint = sha256Fingerprint(key)
+                if (fingerprint == expected) return HostKeyRepository.OK
+                val status = if (expected == null) HostKeyRepository.NOT_INCLUDED else HostKeyRepository.CHANGED
+                failure = HostVerificationException(
+                    if (expected == null) "HOST_KEY_UNKNOWN" else "HOST_KEY_MISMATCH",
+                    JSONObject().put("hop", hop).put("fingerprint", fingerprint)
+                        .put("keyType", HostKey(host, key).type).toString()
+                )
+                return status
+            }
+
+            override fun add(key: HostKey, userInfo: UserInfo?) = Unit
+            override fun remove(host: String?, type: String?) = Unit
+            override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
+            override fun getKnownHostsRepositoryID(): String = "MshellMate"
+            override fun getHostKey(): Array<HostKey> = emptyArray()
+            override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
+        })
+        val privateKey = config.getString("privateKey")
+        val passphrase = config.getString("passphrase")
+        if (!privateKey.isNullOrBlank()) {
+            jsch.addIdentity(hop, privateKey.toByteArray(Charsets.UTF_8), null, passphrase?.toByteArray(Charsets.UTF_8))
+        }
+        val username = config.getString("username") ?: throw IllegalArgumentException("username required")
+        val session = jsch.getSession(username, dialHost, dialPort)
+        config.getString("password")?.let { session.setPassword(it) }
+        session.setConfig("StrictHostKeyChecking", "yes")
+        session.setConfig("PreferredAuthentications", "publickey,keyboard-interactive,password")
+        session.setConfig("TCPKeepAlive", "yes")
+        session.serverAliveInterval = if (config.hasKey("keepAliveMs")) config.getInt("keepAliveMs") else 15000
+        session.serverAliveCountMax = 12
+        try {
+            session.connect(15000)
+            return session
+        } catch (e: Exception) {
+            session.disconnect()
+            throw failure ?: e
+        }
+    }
+
+    private class RemoteEditConflict : Exception("The remote file changed since it was opened.")
+
+    private fun literalSftpPath(path: String): String =
+        path.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
+
+    private fun textRevision(path: String, content: ByteArray): String =
+        path + ":" + sha256Fingerprint(content)
+
+    private fun readTextBytes(sftp: ChannelSftp, path: String, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        sftp.get(literalSftpPath(path)).use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (out.size() + count > maxBytes) throw IllegalArgumentException("File exceeds $maxBytes bytes")
+                out.write(buffer, 0, count)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun statIfPresent(sftp: ChannelSftp, path: String): SftpATTRS? = try {
+        sftp.lstat(literalSftpPath(path))
+    } catch (e: SftpException) {
+        if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e
+        null
+    }
+
     private fun getSftp(sessionId: String): ChannelSftp {
         val existing = sftpChannels[sessionId]
         if (existing != null && existing.isConnected) return existing
@@ -128,68 +207,24 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun connect(sessionId: String, config: ReadableMap, promise: Promise) {
         executor.execute {
+            var jump: Session? = null
+            var destination: Session? = null
             try {
-                val jsch = JSch()
                 val host = config.getString("host") ?: throw IllegalArgumentException("host required")
                 val port = if (config.hasKey("port")) config.getInt("port") else 22
-                val username = config.getString("username") ?: throw IllegalArgumentException("username required")
-                val password = if (config.hasKey("password")) config.getString("password") else null
-                val privateKey = if (config.hasKey("privateKey")) config.getString("privateKey") else null
-                val passphrase = if (config.hasKey("passphrase")) config.getString("passphrase") else null
-                val expectedFp = if (config.hasKey("expectedFingerprint")) config.getString("expectedFingerprint") else null
-                val trustUnknown = config.hasKey("trustUnknownHost") && config.getBoolean("trustUnknownHost")
-                val keepAliveMs = if (config.hasKey("keepAliveMs")) config.getInt("keepAliveMs") else 15000
-
-                if (!privateKey.isNullOrBlank()) {
-                    jsch.addIdentity("key_$sessionId", privateKey.toByteArray(Charsets.UTF_8), null, passphrase?.toByteArray(Charsets.UTF_8))
-                }
-
                 var targetHost = host
                 var targetPort = port
                 if (config.hasKey("jumpHost") && !config.isNull("jumpHost")) {
                     val j = config.getMap("jumpHost")!!
                     val jHost = j.getString("host")!!
                     val jPort = if (j.hasKey("port")) j.getInt("port") else 22
-                    val jUser = j.getString("username")!!
-                    val jPass = if (j.hasKey("password")) j.getString("password") else null
-                    val jKey = if (j.hasKey("privateKey")) j.getString("privateKey") else null
-                    if (!jKey.isNullOrBlank()) jsch.addIdentity("jump_$sessionId", jKey.toByteArray(Charsets.UTF_8), null, null)
-                    val jumpSession = jsch.getSession(jUser, jHost, jPort).apply {
-                        if (!jPass.isNullOrEmpty()) setPassword(jPass)
-                        setConfig(Properties().apply { put("StrictHostKeyChecking", "no") })
-                        connect(15000)
-                    }
-                    val assignedPort = jumpSession.setPortForwardingL(0, host, port)
-                    jumpSessions[sessionId] = jumpSession
+                    jump = connectVerified(j, jHost, jPort, "jump")
+                    targetPort = jump.setPortForwardingL(0, host, port)
                     targetHost = "127.0.0.1"
-                    targetPort = assignedPort
                 }
-
-                val session = jsch.getSession(username, targetHost, targetPort)
-                if (!password.isNullOrEmpty()) session.setPassword(password)
-                session.serverAliveInterval = 10000
-                session.serverAliveCountMax = 12
-                session.setConfig("TCPKeepAlive", "yes")
-                session.setConfig(Properties().apply {
-                    put("StrictHostKeyChecking", "no")
-                    put("PreferredAuthentications", "publickey,keyboard-interactive,password")
-                })
-                session.connect(15000)
-
+                val session = connectVerified(config, targetHost, targetPort, "destination")
+                destination = session
                 val hk = session.hostKey
-                val actualFp = if (hk != null) sha256Fingerprint(Base64.decode(hk.key, Base64.DEFAULT)) else ""
-                if (!expectedFp.isNullOrEmpty() && expectedFp != actualFp) {
-                    session.disconnect()
-                    jumpSessions.remove(sessionId)?.disconnect()
-                    promise.reject("HOST_KEY_MISMATCH", actualFp)
-                    return@execute
-                }
-                if (expectedFp.isNullOrEmpty() && !trustUnknown) {
-                    session.disconnect()
-                    jumpSessions.remove(sessionId)?.disconnect()
-                    promise.reject("HOST_KEY_UNKNOWN", actualFp)
-                    return@execute
-                }
 
                 if (config.hasKey("portForwards") && !config.isNull("portForwards")) {
                     val arr = config.getArray("portForwards")!!
@@ -204,15 +239,18 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                     }
                 }
 
-                sessions[sessionId] = session
+                sessions.put(sessionId, session)?.disconnect()
+                jumpSessions.remove(sessionId)?.disconnect()
+                if (jump != null) jumpSessions[sessionId] = jump
                 promise.resolve(Arguments.createMap().apply {
                     putString("sessionId", sessionId)
-                    putString("fingerprint", actualFp)
-                    putString("keyType", hk?.type ?: "unknown")
+                    putString("fingerprint", sha256Fingerprint(Base64.decode(hk.key, Base64.DEFAULT)))
+                    putString("keyType", hk.type)
                 })
             } catch (e: Throwable) {
-                jumpSessions.remove(sessionId)?.disconnect()
-                promise.reject("SSH_CONNECT_ERR", e.message, e)
+                destination?.disconnect()
+                jump?.disconnect()
+                promise.reject((e as? HostVerificationException)?.code ?: "SSH_CONNECT_ERR", e.message, e)
             }
         }
     }
@@ -228,7 +266,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                 val input: InputStream = channel.inputStream
                 val output: OutputStream = channel.outputStream
                 channel.connect(10000)
-                shells[sessionId] = channel
+                shells.put(sessionId, channel)?.disconnect()
                 shellWriters[sessionId] = output
                 executor.execute {
                     val buf = ByteArray(8192)
@@ -236,7 +274,7 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                         while (channel.isConnected) {
                             val n = input.read(buf)
                             if (n < 0) break
-                            if (n > 0) {
+                            if (n > 0 && shells[sessionId] === channel) {
                                 emit("ShellMate:Data", Arguments.createMap().apply {
                                     putString("sessionId", sessionId)
                                     putString("data", String(buf, 0, n, Charsets.UTF_8))
@@ -245,7 +283,10 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
                         }
                     } catch (_: Throwable) {
                     } finally {
-                        emit("ShellMate:Close", Arguments.createMap().apply { putString("sessionId", sessionId) })
+                        if (shells.remove(sessionId, channel)) {
+                            shellWriters.remove(sessionId, output)
+                            emit("ShellMate:Close", Arguments.createMap().apply { putString("sessionId", sessionId) })
+                        }
                     }
                 }
                 promise.resolve(true)
@@ -439,16 +480,16 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
         executor.execute {
             try {
                 withSftp(sessionId) { sftp ->
-                    val attrs = sftp.stat(remotePath)
-                    if (attrs.size > maxBytes) {
-                        promise.reject("FILE_TOO_LARGE", "File exceeds $maxBytes bytes")
-                        return@withSftp
-                    }
-                    val out = ByteArrayOutputStream()
-                    sftp.get(remotePath, out)
+                    val path = sftp.realpath(remotePath)
+                    val attrs = sftp.stat(literalSftpPath(path))
+                    require(attrs.isReg) { "Only regular text files can be opened" }
+                    val bytes = readTextBytes(sftp, path, maxBytes)
+                    val content = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+                    require(!content.contains('\u0000')) { "Binary files cannot be opened as text" }
                     promise.resolve(Arguments.createMap().apply {
-                        putString("content", out.toString("UTF-8"))
+                        putString("content", content)
                         putDouble("mtime", attrs.mTime.toDouble() * 1000.0)
+                        putString("revision", textRevision(path, bytes))
                     })
                 }
             } catch (e: Throwable) { promise.reject("SFTP_READ_ERR", errMsg(e), e) }
@@ -456,15 +497,83 @@ class ShellMateSshModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun sftpWriteText(sessionId: String, remotePath: String, content: String, promise: Promise) {
+    fun sftpWriteText(
+        sessionId: String, remotePath: String, content: String, expectedRevision: String?,
+        autoBackup: Boolean, promise: Promise
+    ) {
         executor.execute {
             try {
                 withSftp(sessionId) { sftp ->
-                    sftp.put(ByteArrayInputStream(content.toByteArray(Charsets.UTF_8)), remotePath, ChannelSftp.OVERWRITE)
-                    val attrs = sftp.stat(remotePath)
-                    promise.resolve(Arguments.createMap().apply { putDouble("mtime", attrs.mTime.toDouble() * 1000.0) })
+                    val previousPath = statIfPresent(sftp, remotePath)?.let { sftp.realpath(remotePath) }
+                    val path = previousPath ?: (
+                        sftp.realpath(remotePath.substringBeforeLast('/', ".").ifEmpty { "/" }).trimEnd('/') +
+                            "/" + remotePath.substringAfterLast('/')
+                    )
+                    val attrs = statIfPresent(sftp, path)
+                    if (attrs == null && expectedRevision != null) throw RemoteEditConflict()
+                    if (attrs != null && !attrs.isReg) throw IllegalArgumentException("Only regular files can be saved")
+                    if (attrs != null && sftp.getExtension("posix-rename@openssh.com") != "1") {
+                        throw IllegalStateException("This SFTP server does not support atomic file replacement")
+                    }
+                    val maxBytes = 2 * 1024 * 1024
+                    val previous = attrs?.let { readTextBytes(sftp, path, maxBytes) }
+                    val revision = previous?.let { textRevision(path, it) }
+                    if (expectedRevision != null && revision != expectedRevision) throw RemoteEditConflict()
+                    val bytes = content.toByteArray(Charsets.UTF_8)
+                    require(bytes.size <= maxBytes) { "File exceeds $maxBytes bytes" }
+                    val staging = path.substringBeforeLast('/') + "/.mshellmate-" + UUID.randomUUID()
+                    val temp = "$staging/file"
+                    val backup = "$staging/backup"
+                    sftp.mkdir(staging)
+                    try {
+                        sftp.chmod(448, literalSftpPath(staging)) // 0700
+                        sftp.put(ByteArrayInputStream(bytes), literalSftpPath(temp))
+                        val staged = sftp.stat(literalSftpPath(temp))
+                        if (attrs != null && staged.gId != attrs.gId) sftp.chgrp(attrs.gId, literalSftpPath(temp))
+                        if (attrs != null && staged.uId != attrs.uId) sftp.chown(attrs.uId, literalSftpPath(temp))
+                        sftp.chmod(attrs?.permissions?.and(4095) ?: 384, literalSftpPath(temp))
+                        if (autoBackup && previous != null) {
+                            try {
+                                sftp.put(ByteArrayInputStream(previous), literalSftpPath(backup))
+                                sftp.chmod(384, literalSftpPath(backup)) // 0600
+                            } catch (e: Exception) {
+                                throw IllegalStateException("Backup failed: ${errMsg(e)}", e)
+                            }
+                        }
+
+                        val current = statIfPresent(sftp, remotePath)
+                        if (previous == null) {
+                            if (current != null) throw RemoteEditConflict()
+                        } else {
+                            if (current == null || sftp.realpath(remotePath) != path) throw RemoteEditConflict()
+                            val currentAttrs = statIfPresent(sftp, path)
+                            if (currentAttrs?.permissions != attrs?.permissions || currentAttrs?.uId != attrs?.uId ||
+                                currentAttrs?.gId != attrs?.gId || !readTextBytes(sftp, path, maxBytes).contentEquals(previous)) {
+                                throw RemoteEditConflict()
+                            }
+                        }
+                        if (autoBackup && previous != null) {
+                            try {
+                                sftp.rename(literalSftpPath(backup), literalSftpPath(remotePath + ".bak"))
+                            } catch (e: Exception) {
+                                throw IllegalStateException("Backup failed: ${errMsg(e)}", e)
+                            }
+                        }
+                        sftp.rename(literalSftpPath(temp), literalSftpPath(path))
+                        promise.resolve(Arguments.createMap().apply {
+                            putDouble("mtime", staged.mTime.toDouble() * 1000.0)
+                            putString("revision", textRevision(path, bytes))
+                            putBoolean("backupCreated", autoBackup && previous != null)
+                        })
+                    } finally {
+                        runCatching { sftp.rm(literalSftpPath(temp)) }
+                        runCatching { sftp.rm(literalSftpPath(backup)) }
+                        runCatching { sftp.rmdir(literalSftpPath(staging)) }
+                    }
                 }
-            } catch (e: Throwable) { promise.reject("SFTP_WRITE_ERR", errMsg(e), e) }
+            } catch (e: Throwable) {
+                promise.reject(if (e is RemoteEditConflict) "SFTP_EDIT_CONFLICT" else "SFTP_WRITE_ERR", errMsg(e), e)
+            }
         }
     }
 

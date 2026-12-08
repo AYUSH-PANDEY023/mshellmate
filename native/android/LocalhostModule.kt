@@ -360,8 +360,13 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
                 val outBuf = StringBuilder()
                 val errBuf = StringBuilder()
                 val tOut = Thread {
-                    proc.inputStream.bufferedReader().forEachLine {
-                        if (outBuf.length < 24000) outBuf.append(it).append('\n')
+                    proc.inputStream.bufferedReader().use { reader ->
+                        val buffer = CharArray(4096)
+                        while (true) {
+                            val count = reader.read(buffer)
+                            if (count < 0) break
+                            outBuf.append(buffer, 0, minOf(count, 100000 - outBuf.length))
+                        }
                     }
                 }
                 val tErr = Thread {

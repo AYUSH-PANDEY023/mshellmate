@@ -11,7 +11,7 @@ import { SshKeyManagerPanel } from "@/components/SshKeyManagerPanel";
 import { LiveMetricsCard } from "@/components/LiveMetricsCard";
 import { CommandGuardPanel } from "@/components/CommandGuardPanel";
 import { analyzeCommandRisk } from "@/services/commandGuardService";
-import { connectHost, disconnectSession, resizeShell, sshEmitter, startShell, writeShell } from "@/services/sshService";
+import { connectHost, disconnectSession, HostKeyVerificationError, promptForHostKey, resizeShell, sshEmitter, startShell, writeShell } from "@/services/sshService";
 import { stopKeepAliveService } from "@/services/opsManagerService";
 import { appendHostCommandHistory, getHostCommandHistory, getHostMetaMap, getSetting, listSnippets, saveSnippet, setSetting, updateHostMeta, type HostMeta } from "@/services/database";
 import { useAppStore } from "@/store/useAppStore";
@@ -43,6 +43,8 @@ export default function TerminalScreen() {
   const startupRanRef = useRef<Set<string>>(new Set());
   const [reconnectState, setReconnectState] = useState<Record<string, { active: boolean; attempt: number; max: number }>>({});
   const reconnectTimerRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const reconnectRunRef = useRef(new Map<string, object>());
+  const reconnectingRef = useRef(new Set<string>());
   const [varPrompt, setVarPrompt] = useState<{ title: string; template: string; vars: string[]; values: Record<string, string> } | null>(null);
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
 
@@ -168,8 +170,12 @@ export default function TerminalScreen() {
       }
       updateSession(sid, { status: "disconnected" });
       setStreamChunk((prev) => ({ ...prev, [sid]: "\r\n\x1b[33m[Connection lost — auto-reconnecting...]\x1b[0m\r\n" }));
+      const run = {};
+      reconnectRunRef.current.set(sid, run);
       const attemptReconnect = (attempt: number) => {
+        if (reconnectRunRef.current.get(sid) !== run) return;
         if (attempt > connCfg.maxRetries) {
+          reconnectRunRef.current.delete(sid);
           setReconnectState((prev) => ({ ...prev, [sid]: { active: false, attempt, max: connCfg.maxRetries } }));
           updateSession(sid, { status: "error", error: "Auto-reconnect failed after max retries." });
           return;
@@ -177,14 +183,34 @@ export default function TerminalScreen() {
         setReconnectState((prev) => ({ ...prev, [sid]: { active: true, attempt, max: connCfg.maxRetries } }));
         const delay = Math.min(30000, connCfg.backoffSec * 1000 * Math.pow(2, attempt - 1));
         reconnectTimerRef.current[sid] = setTimeout(async () => {
+          if (reconnectRunRef.current.get(sid) !== run) return;
+          reconnectingRef.current.add(sid);
           try {
-            await connectHost(sid, { ...hostCfg, keepAliveMs: connCfg.keepAliveSec * 1000 }, useAppStore.getState().hosts, () => Promise.resolve(true));
+            const connected = await connectHost(sid, { ...hostCfg, keepAliveMs: connCfg.keepAliveSec * 1000 }, useAppStore.getState().hosts);
+            if (reconnectRunRef.current.get(sid) !== run) {
+              await disconnectSession(sid);
+              return;
+            }
             await startShell(sid, 80, 24);
-            updateSession(sid, { status: "connected", error: undefined });
+            if (reconnectRunRef.current.get(sid) !== run) {
+              await disconnectSession(sid);
+              return;
+            }
+            reconnectRunRef.current.delete(sid);
+            updateSession(sid, { status: "connected", error: undefined, fingerprint: connected.fingerprint });
             setReconnectState((prev) => ({ ...prev, [sid]: { active: false, attempt: 0, max: connCfg.maxRetries } }));
             setStreamChunk((prev) => ({ ...prev, [sid]: "\r\n\x1b[32m[Reconnected]\x1b[0m\r\n" }));
-          } catch {
-            attemptReconnect(attempt + 1);
+          } catch (error) {
+            if (reconnectRunRef.current.get(sid) !== run) return;
+            if (error instanceof HostKeyVerificationError) {
+              reconnectRunRef.current.delete(sid);
+              updateSession(sid, { status: "error", error: error.message });
+              setReconnectState((prev) => ({ ...prev, [sid]: { active: false, attempt, max: connCfg.maxRetries } }));
+            } else {
+              attemptReconnect(attempt + 1);
+            }
+          } finally {
+            reconnectingRef.current.delete(sid);
           }
         }, delay);
       };
@@ -194,6 +220,7 @@ export default function TerminalScreen() {
       sub.remove();
       subClose.remove();
       Object.values(reconnectTimerRef.current).forEach(clearTimeout);
+      reconnectRunRef.current.clear();
     };
   }, []);
 
@@ -264,27 +291,51 @@ export default function TerminalScreen() {
       </View>
 
       {active.error ? <Text style={styles.errBanner}>{active.error}</Text> : null}
-      {reconnectState[active.sessionId]?.active ? (
+      {(reconnectState[active.sessionId]?.active || (activeHost && ["error", "disconnected"].includes(active.status))) ? (
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "#422006", paddingHorizontal: 10, paddingVertical: 5 }}>
           <Text style={{ color: "#FDE68A", fontSize: 11, fontWeight: "700" }}>
-            Reconnecting ({reconnectState[active.sessionId]?.attempt ?? 1}/{reconnectState[active.sessionId]?.max ?? 5})...
+            {reconnectState[active.sessionId]?.active
+              ? `Reconnecting (${reconnectState[active.sessionId]?.attempt}/${reconnectState[active.sessionId]?.max})...`
+              : "Disconnected"}
           </Text>
           <View style={{ flexDirection: "row", gap: 8 }}>
             <Pressable onPress={() => {
               clearTimeout(reconnectTimerRef.current[active.sessionId]);
+              reconnectRunRef.current.delete(active.sessionId);
               setReconnectState((prev) => ({ ...prev, [active.sessionId]: { active: false, attempt: 0, max: 0 } }));
             }}>
               <Text style={{ color: "#FCA5A5", fontSize: 11, fontWeight: "700" }}>Cancel</Text>
             </Pressable>
             <Pressable onPress={async () => {
-              if (!activeHost) return;
+              if (!activeHost || reconnectingRef.current.has(active.sessionId)) return;
               clearTimeout(reconnectTimerRef.current[active.sessionId]);
+              const run = {};
+              reconnectRunRef.current.set(active.sessionId, run);
+              reconnectingRef.current.add(active.sessionId);
+              updateSession(active.sessionId, { status: "connecting", error: undefined });
+              setReconnectState((prev) => ({ ...prev, [active.sessionId]: { active: false, attempt: 0, max: 0 } }));
               try {
-                await connectHost(active.sessionId, activeHost, hosts, () => Promise.resolve(true));
+                const strict = useSettingsStore.getState().settings.connection.hostKeyPolicy === "strict";
+                const connected = await connectHost(active.sessionId, activeHost, hosts, strict ? undefined : promptForHostKey);
+                if (reconnectRunRef.current.get(active.sessionId) !== run) {
+                  await disconnectSession(active.sessionId);
+                  return;
+                }
                 await startShell(active.sessionId, 80, 24);
-                updateSession(active.sessionId, { status: "connected", error: undefined });
+                if (reconnectRunRef.current.get(active.sessionId) !== run) {
+                  await disconnectSession(active.sessionId);
+                  return;
+                }
+                updateSession(active.sessionId, { status: "connected", error: undefined, fingerprint: connected.fingerprint });
                 setReconnectState((prev) => ({ ...prev, [active.sessionId]: { active: false, attempt: 0, max: 0 } }));
-              } catch {}
+              } catch (error) {
+                if (reconnectRunRef.current.get(active.sessionId) === run) {
+                  updateSession(active.sessionId, { status: "error", error: error instanceof Error ? error.message : "Reconnect failed." });
+                }
+              } finally {
+                if (reconnectRunRef.current.get(active.sessionId) === run) reconnectRunRef.current.delete(active.sessionId);
+                reconnectingRef.current.delete(active.sessionId);
+              }
             }}>
               <Text style={{ color: "#86EFAC", fontSize: 11, fontWeight: "700" }}>Retry Now</Text>
             </Pressable>
@@ -438,7 +489,8 @@ export default function TerminalScreen() {
                 <TouchableOpacity onPress={async () => {
                   manualCloseRef.current.add(s.sessionId);
                   clearTimeout(reconnectTimerRef.current[s.sessionId]);
-                  await disconnectSession(s.sessionId);
+                  reconnectRunRef.current.delete(s.sessionId);
+                  await disconnectSession(s.sessionId).finally(() => manualCloseRef.current.delete(s.sessionId));
                   removeSession(s.sessionId);
                   if (sessions.length <= 1) stopKeepAliveService();
                 }}>
@@ -485,6 +537,7 @@ export default function TerminalScreen() {
         {toolsTab === "devops" ? (
           <View style={{ minHeight: 360 }}>
             <DevOpsSuitePanel
+              key={active.sessionId}
               sessionId={active.status === "connected" ? active.sessionId : null}
               onExplainWithGemini={(txt) => {
                 setToolsOpen(false);

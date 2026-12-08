@@ -1,14 +1,13 @@
-import { readRemoteText, shQuote, statRemote, writeRemoteText } from "./sftpService";
-import { execCommand } from "./sshService";
+import { readRemoteText, writeRemoteText } from "./sftpService";
 
 export class RemoteConflictError extends Error {
-  constructor(public remoteMtime: number) {
+  constructor() {
     super("File was modified remotely since it was opened.");
     this.name = "RemoteConflictError";
   }
 }
 
-export async function openRemoteFileForEdit(sessionId: string, remotePath: string): Promise<{ content: string; mtime: number }> {
+export function openRemoteFileForEdit(sessionId: string, remotePath: string) {
   return readRemoteText(sessionId, remotePath, 2 * 1024 * 1024);
 }
 
@@ -16,28 +15,18 @@ export async function saveRemoteFileWithSafety(params: {
   sessionId: string;
   remotePath: string;
   content: string;
-  openedMtime: number;
+  openedRevision: string;
   autoBackup: boolean;
   forceOverwrite?: boolean;
-}): Promise<{ mtime: number }> {
-  const { sessionId, remotePath, content, openedMtime, autoBackup, forceOverwrite = false } = params;
-
-  if (!forceOverwrite && openedMtime > 0) {
-    try {
-      const st = await statRemote(sessionId, remotePath);
-      if (st.mtime > openedMtime + 1000) {
-        throw new RemoteConflictError(st.mtime);
-      }
-    } catch (e) {
-      if (e instanceof RemoteConflictError) throw e;
-    }
+}): Promise<{ mtime: number; revision: string; backupCreated: boolean }> {
+  const { sessionId, remotePath, content, openedRevision, autoBackup, forceOverwrite = false } = params;
+  if (!forceOverwrite && !openedRevision) throw new Error("Reopen the file before saving to verify its remote version.");
+  try {
+    return await writeRemoteText(sessionId, remotePath, content, forceOverwrite ? null : openedRevision, autoBackup);
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === "SFTP_EDIT_CONFLICT") throw new RemoteConflictError();
+    throw error;
   }
-
-  if (autoBackup) {
-    await execCommand(sessionId, `cp -f ${shQuote(remotePath)} ${shQuote(remotePath + ".bak")} 2>/dev/null || true`);
-  }
-
-  return writeRemoteText(sessionId, remotePath, content);
 }
 
 export function detectCodeMirrorMode(path: string): string {

@@ -44,6 +44,7 @@ export const DevOpsSuitePanel: React.FC<Props> = ({ sessionId, onExplainWithGemi
   // Env
   const [envPath, setEnvPath] = useState("~/seraphine/.env");
   const [envEntries, setEnvEntries] = useState<EnvEntry[]>([]);
+  const [envSource, setEnvSource] = useState<{ sessionId: string; path: string; revision: string } | null>(null);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [newKey, setNewKey] = useState("");
   const [newVal, setNewVal] = useState("");
@@ -123,17 +124,30 @@ export const DevOpsSuitePanel: React.FC<Props> = ({ sessionId, onExplainWithGemi
           <Text style={styles.lbl}>.env File Path (Masked Secret Editor)</Text>
           <TextInput value={envPath} onChangeText={setEnvPath} style={styles.inp} autoCapitalize="none" />
           <View style={styles.row}>
-            <TouchableOpacity style={styles.btn} onPress={async () => {
+            <TouchableOpacity style={styles.btn} disabled={busy} onPress={async () => {
               if (!sessionId) return Alert.alert("Not Connected", "Connect to a host first.");
               setBusy(true);
-              try { setEnvEntries(await loadRemoteEnv(sessionId, envPath)); setOut("Loaded .env safely (values masked)."); }
+              try {
+                const loaded = await loadRemoteEnv(sessionId, envPath);
+                setEnvEntries(loaded.entries);
+                setEnvSource({ sessionId, path: envPath, revision: loaded.revision });
+                setRevealed({});
+                setOut("Loaded .env safely (values masked).");
+              }
               catch (e: any) { Alert.alert("Error", e?.message || "Failed"); }
               finally { setBusy(false); }
             }}><Text style={styles.btnTxt}>Load .env</Text></TouchableOpacity>
-            <TouchableOpacity style={[styles.btn, { backgroundColor: "#059669" }]} onPress={async () => {
-              if (!sessionId) return;
+            <TouchableOpacity style={[styles.btn, { backgroundColor: "#059669" }]} disabled={busy} onPress={async () => {
+              if (!sessionId || envSource?.sessionId !== sessionId || envSource.path !== envPath) {
+                Alert.alert("Load .env First", "Load this file from the selected host before saving.");
+                return;
+              }
               setBusy(true);
-              try { await saveRemoteEnv(sessionId, envPath, envEntries); Alert.alert("Saved", ".env saved (.bak backup created)."); }
+              try {
+                const saved = await saveRemoteEnv(sessionId, envPath, envEntries, envSource.revision);
+                setEnvSource({ ...envSource, revision: saved.revision });
+                Alert.alert("Saved", ".env saved (.bak backup created).");
+              }
               catch (e: any) { Alert.alert("Save Failed", e?.message || "Error"); }
               finally { setBusy(false); }
             }}><Text style={styles.btnTxt}>Save (.bak)</Text></TouchableOpacity>

@@ -1,4 +1,4 @@
-import { NativeEventEmitter, NativeModules } from "react-native";
+import { Alert, NativeEventEmitter, NativeModules } from "react-native";
 import type { HostConfig } from "@/types/ssh";
 import { getKnownHost, saveKnownHost } from "./database";
 import { SecureStorage } from "./secureStorage";
@@ -16,75 +16,99 @@ export interface HostKeyPrompt {
   status: "unknown" | "mismatch";
   fingerprint: string;
   expectedFingerprint?: string;
+  host: string;
+  port: number;
+  hop: "jump" | "destination";
 }
+
+export function promptForHostKey(key: HostKeyPrompt): Promise<boolean> {
+  const title = key.status === "mismatch" ? "SSH Host Key Changed" : "Verify SSH Host Key";
+  const label = key.hop === "jump" ? "Jump host" : "Destination";
+  const previous = key.expectedFingerprint ? "\nPreviously trusted: " + key.expectedFingerprint : "";
+  return new Promise((resolve) => Alert.alert(
+    title,
+    label + " " + key.host + ":" + key.port + "\nPresented: " + key.fingerprint + previous,
+    [
+      { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+      { text: "Trust & Connect", onPress: () => resolve(true) },
+    ],
+    { cancelable: true, onDismiss: () => resolve(false) }
+  ));
+}
+
+async function connectionConfig(host: HostConfig) {
+  const known = await getKnownHost(host.host, host.port);
+  return {
+    host: host.host,
+    port: host.port,
+    username: host.username,
+    keepAliveMs: host.keepAliveMs,
+    password: host.authMethod === "password" ? await SecureStorage.getSecret(SecureStorage.hostPasswordKey(host.id)) : null,
+    privateKey: host.authMethod === "key" ? await SecureStorage.getSecret(SecureStorage.hostPrivateKey(host.id)) : null,
+    passphrase: host.authMethod === "key" ? await SecureStorage.getSecret(SecureStorage.hostPassphraseKey(host.id)) : null,
+    expectedFingerprint: known?.fingerprint ?? null,
+  };
+}
+
+export class HostKeyVerificationError extends Error {}
 
 export async function connectHost(
   sessionId: string,
   host: HostConfig,
   allHosts: HostConfig[],
-  onHostKeyPrompt: (prompt: HostKeyPrompt) => Promise<boolean>
+  onHostKeyPrompt?: (prompt: HostKeyPrompt) => Promise<boolean>
 ): Promise<ConnectOutcome> {
   if (!ShellMateSsh) throw new Error("ShellMateSsh native module unavailable (use custom dev client).");
+  const jump = allHosts.find((item) => item.id === host.jumpHostId);
+  if (host.jumpHostId && !jump) throw new Error("The configured jump host is missing.");
 
-  const password = host.authMethod === "password" ? await SecureStorage.getSecret(SecureStorage.hostPasswordKey(host.id)) : null;
-  const privateKey = host.authMethod === "key" ? await SecureStorage.getSecret(SecureStorage.hostPrivateKey(host.id)) : null;
-  const passphrase = host.authMethod === "key" ? await SecureStorage.getSecret(SecureStorage.hostPassphraseKey(host.id)) : null;
-
-  let jumpHostPayload: Record<string, unknown> | null = null;
-  if (host.jumpHostId) {
-    const j = allHosts.find((x) => x.id === host.jumpHostId);
-    if (j) {
-      jumpHostPayload = {
-        host: j.host,
-        port: j.port,
-        username: j.username,
-        password: await SecureStorage.getSecret(SecureStorage.hostPasswordKey(j.id)),
-        privateKey: await SecureStorage.getSecret(SecureStorage.hostPrivateKey(j.id)),
-      };
+  const destination = await connectionConfig(host);
+  const jumpHost = jump ? await connectionConfig(jump) : null;
+  const approved = new Map<string, { fingerprint: string; keyType: string }>();
+  let outcome: ConnectOutcome;
+  for (;;) {
+    try {
+      outcome = await ShellMateSsh.connect(sessionId, { ...destination, jumpHost, portForwards: host.portForwards });
+      break;
+    } catch (error) {
+      const err = error as { code?: string; message?: string };
+      if (err.code !== "HOST_KEY_UNKNOWN" && err.code !== "HOST_KEY_MISMATCH") throw error;
+      let challenge: { hop?: string; fingerprint?: string; keyType?: string };
+      try {
+        challenge = JSON.parse(err.message ?? "");
+      } catch {
+        throw new HostKeyVerificationError("SSH host key could not be verified. Update the Android app and reconnect.");
+      }
+      const hop = challenge.hop;
+      const endpoint = hop === "jump" ? jumpHost : hop === "destination" ? destination : null;
+      const { fingerprint, keyType } = challenge;
+      if (!endpoint || (hop !== "jump" && hop !== "destination") || !fingerprint ||
+          !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint) || !keyType) {
+        throw new HostKeyVerificationError("Invalid SSH host key challenge.");
+      }
+      const status = err.code === "HOST_KEY_MISMATCH" ? "mismatch" : "unknown";
+      const hostKey = endpoint.host + ":" + endpoint.port;
+      const detail = (hop === "jump" ? "Jump host " : "Host ") + hostKey +
+        (status === "mismatch" ? " presented a changed SSH key." : " needs SSH key verification.");
+      if (approved.has(hostKey) || !onHostKeyPrompt || !await onHostKeyPrompt({
+        hop, host: endpoint.host, port: endpoint.port, status, fingerprint,
+        expectedFingerprint: endpoint.expectedFingerprint ?? undefined,
+      })) {
+        throw new HostKeyVerificationError(detail);
+      }
+      endpoint.expectedFingerprint = fingerprint;
+      approved.set(hostKey, { fingerprint, keyType });
     }
   }
-
-  const known = await getKnownHost(host.host, host.port);
-  const baseConfig = {
-    host: host.host,
-    port: host.port,
-    username: host.username,
-    password,
-    privateKey,
-    passphrase,
-    keepAliveMs: host.keepAliveMs,
-    portForwards: host.portForwards,
-    jumpHost: jumpHostPayload,
-    expectedFingerprint: known?.fingerprint ?? null,
-    trustUnknownHost: false,
-  };
-
   try {
-    return await ShellMateSsh.connect(sessionId, baseConfig);
-  } catch (err: any) {
-    if (err?.code === "HOST_KEY_UNKNOWN" || err?.code === "HOST_KEY_MISMATCH") {
-      const actualFp = String(err.message || "");
-      const approved = await onHostKeyPrompt({
-        status: err.code === "HOST_KEY_MISMATCH" ? "mismatch" : "unknown",
-        fingerprint: actualFp,
-        expectedFingerprint: known?.fingerprint,
-      });
-      if (!approved) throw new Error("Host key verification rejected by user.");
-      const res: ConnectOutcome = await ShellMateSsh.connect(sessionId, {
-        ...baseConfig,
-        expectedFingerprint: null,
-        trustUnknownHost: true,
-      });
-      await saveKnownHost({
-        hostKey: `${host.host}:${host.port}`,
-        fingerprint: res.fingerprint,
-        keyType: res.keyType,
-        trustedAt: Date.now(),
-      });
-      return res;
+    for (const [hostKey, key] of approved) {
+      await saveKnownHost({ hostKey, ...key, trustedAt: Date.now() });
     }
-    throw err;
+  } catch (error) {
+    await disconnectSession(sessionId).catch(() => {});
+    throw error;
   }
+  return outcome;
 }
 
 export async function startShell(sessionId: string, cols: number, rows: number): Promise<void> {

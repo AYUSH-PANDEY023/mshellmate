@@ -14,7 +14,6 @@ import { Ionicons } from "@expo/vector-icons";
 import {
   createEmptyAgentContext,
   getAgentCredentials,
-  rollbackAgentSnapshot,
   runAutonomousAgent,
   saveAgentCredentials,
   type AgentApprovalRequest,
@@ -27,12 +26,17 @@ import {
   deleteAgentSession,
   listAgentSessions,
   saveAgentSession,
+  type AgentRunBinding,
   type SavedAgentSession,
 } from "@/services/agentHistoryService";
+
+import { agentShell, applyAgentRollback, previewAgentRollback, type AgentCheckpoint, type AgentShell } from "@/services/agentRollbackService";
+import { useAppStore } from "@/store/useAppStore";
 
 interface Props {
   sessionId: string | null;
   hostLabel?: string;
+  hostIdentity: string | null;
 }
 
 const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-pro"] as const;
@@ -40,7 +44,7 @@ const CLAUDE_MODELS = ["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219",
 const OPENAI_MODELS = ["gpt-4.1-mini", "gpt-4.1", "o4-mini"] as const;
 const PROVIDERS: AgentProvider[] = ["gemini", "claude", "openai"];
 
-export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
+export function AgentWorkspacePanel({ sessionId, hostLabel, hostIdentity }: Props) {
   const [provider, setProvider] = useState<AgentProvider>("gemini");
   const [model, setModel] = useState<string>("gemini-2.5-flash");
   const [mode, setMode] = useState<AgentExecutionMode>("review");
@@ -63,21 +67,24 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
   const [steps, setSteps] = useState<AgentStep[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [pendingApproval, setPendingApproval] = useState<AgentApprovalRequest | null>(null);
-  const [snapshotTag, setSnapshotTag] = useState<string | null>(null);
+  const [savedRun, setSavedRun] = useState<SavedAgentSession | null>(null);
+  const [rollingBack, setRollingBack] = useState(false);
+  const busy = running || rollingBack;
 
   const abortRef = useRef<AbortController | null>(null);
   const approvalResolverRef = useRef<((ok: boolean) => void) | null>(null);
   const scrollRef = useRef<ScrollView | null>(null);
   const latestStepsRef = useRef<AgentStep[]>([]);
-  const latestSnapRef = useRef<string | null>(null);
+
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    approvalResolverRef.current?.(false);
+  }, []);
+
 
   useEffect(() => {
     latestStepsRef.current = steps;
   }, [steps]);
-
-  useEffect(() => {
-    latestSnapRef.current = snapshotTag;
-  }, [snapshotTag]);
 
   useEffect(() => {
     void (async () => {
@@ -105,17 +112,17 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
   };
 
   const startNewThread = () => {
-    if (running) return;
+    if (busy) return;
     setThreadId(`ag_${Date.now()}`);
     setThreadTitle("");
     setAgentCtx(createEmptyAgentContext());
     setSteps([]);
-    setSnapshotTag(null);
+    setSavedRun(null);
     setShowHistory(false);
   };
 
   const loadHistorySession = (item: SavedAgentSession) => {
-    if (running) return;
+    if (busy) return;
     setThreadId(item.id);
     setThreadTitle(item.title);
     setWorkspaceDir(item.workspaceDir);
@@ -123,7 +130,8 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
     setModel(item.model);
     setSteps(item.steps);
     setAgentCtx(item.context || createEmptyAgentContext());
-    setSnapshotTag(item.snapshotTag);
+    setTarget(item.binding?.target ?? "vps");
+    setSavedRun(item);
     setShowHistory(false);
   };
 
@@ -151,34 +159,75 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
   };
 
   const handleRollback = async () => {
-    if (!sessionId || !snapshotTag) return;
-    Alert.alert(
-      "Rollback Changes?",
-      `Reset workspace "${workspaceDir}" back to snapshot ${snapshotTag}?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Rollback",
-          style: "destructive",
-          onPress: async () => {
-            const r = await rollbackAgentSnapshot(sessionId || "local", workspaceDir, snapshotTag, target);
-            Alert.alert(r.ok ? "Rolled Back" : "Rollback Failed", r.output || (r.ok ? "Workspace restored." : "Error"));
-            if (r.ok) setSnapshotTag(null);
-          },
-        },
-      ]
-    );
+    const binding = savedRun?.binding;
+    const checkpoint = savedRun?.checkpoint;
+    if (busy || !binding || !checkpoint) return;
+    if (binding.target === "vps" && (!sessionId || binding.hostIdentity !== hostIdentity)) {
+      Alert.alert("Original Host Required", `Reconnect to ${savedRun.hostLabel} to roll back this run.`);
+      return;
+    }
+
+    const run = agentShell(binding.target, sessionId || "localhost");
+    const shell: AgentShell = (cmd, timeout) => {
+      if (binding.target === "vps") {
+        const current = useAppStore.getState();
+        const active = current.sessions.find((item) => item.sessionId === sessionId);
+        const host = current.hosts.find((item) => item.id === active?.hostId);
+        if (current.activeSessionId !== sessionId || active?.status !== "connected" || !host ||
+            JSON.stringify([host.id, host.host, host.port, host.username, active.fingerprint]) !== binding.hostIdentity) {
+          throw new Error("The original SSH session is no longer selected.");
+        }
+      }
+      return run(cmd, timeout);
+    };
+    setRollingBack(true);
+    try {
+      const items = await previewAgentRollback(shell, checkpoint);
+      if (!items.length) {
+        Alert.alert("No File Changes to Roll Back", "The recorded files already match their original state.");
+        return;
+      }
+      const approved = await new Promise<boolean>((resolve) => Alert.alert(
+        "Review File Rollback",
+        [savedRun.hostLabel + " · " + checkpoint.workspace,
+          ...items.map((item) => (item.before === "missing" ? "Remove " : "Restore ") +
+            item.file.slice(checkpoint.workspace.replace(/\/$/, "").length + 1)),
+          "Shell-command side effects are outside this rollback."].join("\n"),
+        [
+          { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+          { text: "Roll Back Files", style: "destructive", onPress: () => resolve(true) },
+        ],
+        { cancelable: true, onDismiss: () => resolve(false) }
+      ));
+      if (!approved) return;
+      await applyAgentRollback(shell, checkpoint, items);
+      const updated = { ...savedRun, checkpoint: null, updatedAt: Date.now() };
+      await saveAgentSession(updated);
+      setSavedRun(updated);
+      Alert.alert("Files Rolled Back", `Reverted ${items.length} file change(s) on ${savedRun.hostLabel}.`);
+    } catch (error) {
+      Alert.alert("Rollback Stopped", error instanceof Error ? error.message : String(error));
+    } finally {
+      setRollingBack(false);
+    }
   };
 
   const handleStartAgent = async (customGoal?: string) => {
     const task = (customGoal ?? goal).trim();
-    if (!task) return;
-    if (target === "vps" && !sessionId) {
+    if (busy || !task) return;
+    if (target === "vps" && (!sessionId || !hostIdentity)) {
       Alert.alert("VPS Not Connected", "Connect to a host from the Hosts tab or switch Target to Localhost.");
       return;
     }
     if (!hasKey) {
       setShowAuthCard(true);
+      return;
+    }
+
+    const binding: AgentRunBinding = { target, hostIdentity: target === "vps" ? hostIdentity! : "localhost" };
+    if (savedRun && (savedRun.binding?.target !== target || savedRun.binding?.hostIdentity !== binding.hostIdentity ||
+        savedRun.workspaceDir !== workspaceDir)) {
+      Alert.alert("Start a New Thread", "This history belongs to a different host or workspace.");
       return;
     }
 
@@ -201,6 +250,16 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
     setSteps((prev) => [...prev, userStep]);
 
     let nextCtx = agentCtx;
+    let checkpoint: AgentCheckpoint | null = savedRun?.checkpoint ?? null;
+    const saveRun = async (recovery: AgentCheckpoint | null) => {
+      const record: SavedAgentSession = {
+        id: threadId, hostLabel: target === "localhost" ? "Localhost" : hostLabel || "VPS",
+        workspaceDir, provider, model, title: activeTitle, steps: latestStepsRef.current,
+        context: nextCtx, binding, checkpoint: recovery, updatedAt: Date.now(),
+      };
+      await saveAgentSession(record);
+      return record;
+    };
     try {
       const result = await runAutonomousAgent({
         sessionId: sessionId || "localhost",
@@ -214,6 +273,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
           customBaseUrl: provider === "openai" ? baseUrlInput : undefined,
         },
         priorContext: agentCtx,
+        checkpoint,
         signal: ac.signal,
         callbacks: {
           onStep: (s) => {
@@ -223,7 +283,11 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
           onUpdateStep: (id, patch) => {
             setSteps((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
           },
-          onRollbackAvailable: (tag) => setSnapshotTag(tag),
+          onRollbackAvailable: async (prepared) => {
+            const record = await saveRun(prepared);
+            checkpoint = prepared;
+            setSavedRun(record);
+          },
           onRequestApproval: (req) =>
             new Promise<boolean>((resolve) => {
               approvalResolverRef.current = resolve;
@@ -247,26 +311,17 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
         },
       ]);
     } finally {
-      setRunning(false);
       abortRef.current = null;
       approvalResolverRef.current = null;
       setPendingApproval(null);
 
-      // Persist session in SQLite for reload / multi-turn continuation
-      setTimeout(() => {
-        void saveAgentSession({
-          id: threadId,
-          hostLabel: hostLabel || "VPS",
-          workspaceDir,
-          provider,
-          model,
-          title: activeTitle,
-          steps: latestStepsRef.current,
-          context: nextCtx,
-          snapshotTag: latestSnapRef.current,
-          updatedAt: Date.now(),
-        }).catch(() => {});
-      }, 120);
+      try {
+        setSavedRun(await saveRun(checkpoint));
+      } catch (error) {
+        Alert.alert("History Save Failed", error instanceof Error ? error.message : String(error));
+      } finally {
+        setRunning(false);
+      }
     }
   };
 
@@ -289,10 +344,10 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
             <Text style={styles.title}>VPS Coding Agent</Text>
           </View>
           <View style={styles.headerActions}>
-            <TouchableOpacity style={styles.iconBtn} onPress={toggleHistory} disabled={running}>
+            <TouchableOpacity style={styles.iconBtn} onPress={toggleHistory} disabled={busy}>
               <Ionicons name="time-outline" size={16} color={showHistory ? "#C4B5FD" : "#94A3B8"} />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.iconBtn} onPress={startNewThread} disabled={running}>
+            <TouchableOpacity style={styles.iconBtn} onPress={startNewThread} disabled={busy}>
               <Ionicons name="add-circle-outline" size={16} color="#94A3B8" />
             </TouchableOpacity>
             <View style={[styles.statusBadge, { borderColor: sessionId ? "#22C55E" : "#EF4444" }]}>
@@ -307,10 +362,11 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
             style={[styles.pill, target === "localhost" && styles.pillAuto]}
             onPress={() => {
               const next = target === "vps" ? "localhost" : "vps";
+              if (savedRun) startNewThread();
               setTarget(next);
               setWorkspaceDir(next === "localhost" ? "/root" : "~");
             }}
-            disabled={running}
+            disabled={busy}
           >
             <Ionicons name={target === "localhost" ? "phone-portrait-outline" : "server-outline"} size={14} color="#FFF" />
             <Text style={styles.pillTxt}>{target === "localhost" ? "Target: Localhost" : "Target: VPS"}</Text>
@@ -322,13 +378,13 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
               const idx = PROVIDERS.indexOf(provider);
               setProvider(PROVIDERS[(idx + 1) % PROVIDERS.length] ?? "gemini");
             }}
-            disabled={running}
+            disabled={busy}
           >
             <Ionicons name="sparkles-outline" size={14} color="#E2E8F0" />
             <Text style={styles.pillTxt}>{provider === "gemini" ? "Google Gemini" : provider === "claude" ? "Anthropic Claude" : "OpenAI / Custom"}</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.pill} onPress={cycleModel} disabled={running}>
+          <TouchableOpacity style={styles.pill} onPress={cycleModel} disabled={busy}>
             <Ionicons name="hardware-chip-outline" size={14} color="#C4B5FD" />
             <Text style={styles.pillTxt}>{model}</Text>
           </TouchableOpacity>
@@ -336,7 +392,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
           <TouchableOpacity
             style={[styles.pill, mode === "auto" && styles.pillAuto]}
             onPress={() => setMode(mode === "review" ? "auto" : "review")}
-            disabled={running}
+            disabled={busy}
           >
             <Ionicons name={mode === "auto" ? "flash-outline" : "shield-checkmark-outline"} size={14} color="#FFF" />
             <Text style={styles.pillTxt}>{mode === "auto" ? "Full-Auto" : "Review Mode"}</Text>
@@ -357,18 +413,22 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
             placeholder="~/project"
             placeholderTextColor="#64748B"
             style={styles.cwdInput}
-            editable={!running}
+            editable={!busy}
             autoCapitalize="none"
             autoCorrect={false}
           />
-          {snapshotTag ? (
-            <TouchableOpacity style={styles.rollbackBtn} onPress={() => void handleRollback()} disabled={running}>
+          {savedRun?.checkpoint ? (
+            <TouchableOpacity style={styles.rollbackBtn} onPress={() => void handleRollback()} disabled={busy}>
               <Ionicons name="arrow-undo-outline" size={14} color="#F59E0B" />
-              <Text style={styles.rollbackTxt}>Rollback</Text>
+              <Text style={styles.rollbackTxt}>Roll Back Files</Text>
             </TouchableOpacity>
           ) : null}
         </View>
       </View>
+
+      {savedRun?.binding && savedRun.binding.target === "vps" && savedRun.binding.hostIdentity !== hostIdentity ? (
+        <Text style={styles.authSub}>This history belongs to {savedRun.hostLabel}. Reconnect to resume or start a new thread.</Text>
+      ) : null}
 
       {/* Saved Session History Drawer */}
       {showHistory ? (
@@ -547,7 +607,9 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
               />
               <Text style={styles.approvalTitle}>{pendingApproval.title}</Text>
             </View>
-            {pendingApproval.command ? <Text style={styles.cmdPreview}>{pendingApproval.command}</Text> : null}
+            {pendingApproval.command ? (
+              <Text style={styles.cmdPreview}>{pendingApproval.command}{"\n"}Shell-command side effects are outside file rollback.</Text>
+            ) : null}
             {pendingApproval.riskReasons.length > 0 ? (
               <Text style={styles.riskTxt}>{pendingApproval.riskReasons.join("\n")}</Text>
             ) : null}
@@ -594,7 +656,7 @@ export function AgentWorkspacePanel({ sessionId, hostLabel }: Props) {
           placeholderTextColor="#64748B"
           style={styles.goalInput}
           multiline
-          editable={!running}
+          editable={!busy}
         />
         {running ? (
           <TouchableOpacity style={styles.stopBtn} onPress={handleStop}>

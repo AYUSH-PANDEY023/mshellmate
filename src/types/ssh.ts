@@ -46,6 +46,7 @@ export interface TerminalSession {
   label: string;
   status: "connecting" | "connected" | "disconnected" | "error";
   error?: string;
+  fingerprint?: string;
 }
 
 export type TerminalThemeName = "amoled" | "dracula" | "solarizedDark" | "nord" | "tokyoNight" | "gruvbox" | "oneDark";

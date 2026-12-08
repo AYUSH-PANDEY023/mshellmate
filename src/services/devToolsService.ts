@@ -1,7 +1,8 @@
 import * as FileSystem from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { execCommand } from "./sshService";
-import { readRemoteText, shQuote, writeRemoteText } from "./sftpService";
+import { readRemoteText, shQuote } from "./sftpService";
+import { saveRemoteFileWithSafety } from "./editorService";
 import { redactSecrets } from "./geminiService";
 
 export interface EnvEntry { key: string; value: string; }
@@ -68,13 +69,16 @@ export function parseEnvLines(raw: string): EnvEntry[] {
   return out;
 }
 export const serializeEnvLines = (entries: EnvEntry[]) => entries.map((e) => `${e.key}=${e.value}`).join("\n") + "\n";
-export async function loadRemoteEnv(sid: string, envPath: string): Promise<EnvEntry[]> {
-  const res = await readRemoteText(sid, envPath, 256 * 1024);
-  return parseEnvLines(res.content);
+export async function loadRemoteEnv(sid: string, envPath: string) {
+  const res = await readRemoteText(sid, envPath.replace(/^~\//, ""), 256 * 1024);
+  return { entries: parseEnvLines(res.content), revision: res.revision };
 }
-export async function saveRemoteEnv(sid: string, envPath: string, entries: EnvEntry[]): Promise<void> {
-  await safeExec(sid, `cp -f ${shQuote(envPath)} ${shQuote(envPath + ".bak")} 2>/dev/null || true`);
-  await writeRemoteText(sid, envPath, serializeEnvLines(entries));
+
+export function saveRemoteEnv(sid: string, envPath: string, entries: EnvEntry[], revision: string) {
+  return saveRemoteFileWithSafety({
+    sessionId: sid, remotePath: envPath.replace(/^~\//, ""), content: serializeEnvLines(entries),
+    openedRevision: revision, autoBackup: true,
+  });
 }
 
 // --- Cron Manager with Validation & Human Preview ---

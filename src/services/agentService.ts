@@ -1,12 +1,14 @@
-import { execCommand } from "./sshService";
-import { execLocalCommand } from "./localhostService";
+import {
+  agentShell, createAgentCheckpoint, readAgentEdit, resolveAgentWorkspace, workspaceLocation, writeAgentEdit,
+  type AgentCheckpoint, type AgentTarget,
+} from "./agentRollbackService";
 import { analyzeCommandRisk } from "./commandGuardService";
 import { computeLineDiff, detectDestructiveCommand, redactSecrets, type DiffLine } from "./geminiService";
 import { SecureStorage } from "./secureStorage";
 
 export type AgentProvider = "gemini" | "claude" | "openai";
 export type AgentExecutionMode = "review" | "auto";
-export type AgentTarget = "vps" | "localhost";
+export type { AgentTarget } from "./agentRollbackService";
 
 export interface AgentConfig {
   provider: AgentProvider;
@@ -66,7 +68,7 @@ export interface AgentCallbacks {
   onStep: (step: AgentStep) => void;
   onUpdateStep: (id: string, patch: Partial<AgentStep>) => void;
   onRequestApproval: (req: AgentApprovalRequest) => Promise<boolean>;
-  onRollbackAvailable?: (snapshotTag: string) => void;
+  onRollbackAvailable?: (checkpoint: AgentCheckpoint) => Promise<void> | void;
 }
 
 const OPENAI_KEY_STORAGE = "mshellmate_agent_openai_key";
@@ -219,7 +221,7 @@ function buildSystemPrompt(workspaceDir: string, target: AgentTarget): string {
     "",
     "Strict workflow rules:",
     "1. ALWAYS inspect first: use list_files, search_code, and read_file to understand the real codebase before making changes.",
-    "2. Make minimal, clean, surgical edits using patch_file (or write_file for new files).",
+    "2. Use patch_file or write_file for every direct file edit. Only those tools record file changes for rollback.",
     "3. After editing, ALWAYS verify by running the project's build/typecheck and tests via run_command.",
     "4. SELF-HEALING LOOP: If a build, typecheck, or test command exits non-zero, read stderr/stdout carefully, diagnose the exact root cause, fix the code, and re-run verification until it passes.",
     "5. Only restart services (e.g. pm2 restart) AFTER build and tests succeed, and verify status.",
@@ -337,17 +339,6 @@ async function callOpenAiTurn(apiKey: string, baseUrl: string, model: string, me
   return { text, toolCalls, rawAssistantMsg: msg };
 }
 
-export async function rollbackAgentSnapshot(
-  sessionId: string,
-  workspaceDir: string,
-  snapshotTag: string,
-  target: AgentTarget = "vps"
-): Promise<{ ok: boolean; output: string }> {
-  const cmd = `cd ${sq(workspaceDir)} && git reset --hard ${sq(snapshotTag)} 2>&1`;
-  const r = target === "localhost" ? await execLocalCommand(cmd, 20000) : await execCommand(sessionId, cmd, 20000);
-  return { ok: r.exitCode === 0, output: (r.stdout || r.stderr || "").trim() };
-}
-
 export async function runAutonomousAgent(params: {
   sessionId: string;
   goal: string;
@@ -355,18 +346,20 @@ export async function runAutonomousAgent(params: {
   callbacks: AgentCallbacks;
   signal?: AbortSignal;
   priorContext?: AgentSessionContext;
+  checkpoint?: AgentCheckpoint | null;
 }): Promise<{ finalSummary: string; stepsExecuted: number; editsMade: number; context: AgentSessionContext }> {
   const { sessionId, goal, config, callbacks, signal, priorContext } = params;
   const maxSteps = Math.min(25, Math.max(4, config.maxSteps ?? 18));
   const target: AgentTarget = config.target || "vps";
-  const ws = (config.workspaceDir || (target === "localhost" ? "/root" : "~")).trim() || "~";
+  const requestedWorkspace = config.workspaceDir.trim() || (target === "localhost" ? "/root" : "~");
 
-  const runShell = async (cmd: string, timeoutMs: number) => {
-    if (target === "localhost") {
-      if (signal?.aborted) throw new Error("Command cancelled.");
-      return execLocalCommand(cmd, timeoutMs);
-    }
-    return execCommand(sessionId, cmd, timeoutMs, signal);
+  const runShell = agentShell(target, sessionId, signal);
+  let checkpoint = params.checkpoint ?? null;
+  let workspace: string | undefined;
+  const resolveWorkspace = async () => {
+    workspace ??= await resolveAgentWorkspace(runShell, requestedWorkspace);
+    if (checkpoint && checkpoint.workspace !== workspace) throw new Error("The original workspace path changed.");
+    return workspace;
   };
 
   const creds = await getAgentCredentials(config.provider);
@@ -374,7 +367,7 @@ export async function runAutonomousAgent(params: {
     throw new Error(`API key for ${config.provider} is not configured. Tap Sign In to add your own key.`);
   }
 
-  const systemPrompt = buildSystemPrompt(ws, target);
+  const systemPrompt = buildSystemPrompt(requestedWorkspace, target);
   const safeGoal = redactSecrets(goal.trim());
   const geminiContents: any[] = [...(priorContext?.geminiContents || []), { role: "user", parts: [{ text: safeGoal }] }];
   const priorOa = (priorContext?.openAiMessages || []).filter((m) => m.role !== "system");
@@ -383,23 +376,7 @@ export async function runAutonomousAgent(params: {
 
   let stepsExecuted = 0;
   let editsMade = 0;
-  let snapshotTaken = false;
   let finalSummary = "";
-
-  const ensureSnapshot = async () => {
-    if (snapshotTaken) return;
-    snapshotTaken = true;
-    const tag = `mshellmate-pre-${Date.now()}`;
-    const snapCmd = `cd ${sq(ws)} && if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git add -A && git commit -m "chore: mshellmate agent snapshot" --allow-empty >/dev/null 2>&1 && git tag -f ${sq(tag)} && echo "TAG:${tag}"; else echo "NO_GIT"; fi`;
-    try {
-      const r = await runShell(snapCmd, 15000);
-      const m = r.stdout.match(/TAG:([A-Za-z0-9_-]+)/);
-      if (m?.[1]) {
-        callbacks.onRollbackAvailable?.(m[1]);
-        callbacks.onStep({ id: mkId("snap"), ts: Date.now(), kind: "status", title: `Safety snapshot saved (${m[1]})`, status: "ok" });
-      }
-    } catch {}
-  };
 
   for (let step = 1; step <= maxSteps; step++) {
     if (signal?.aborted) throw new Error("Agent run stopped by user.");
@@ -447,33 +424,37 @@ export async function runAutonomousAgent(params: {
 
       try {
         if (tc.name === "list_files") {
+          const location = workspaceLocation(await resolveWorkspace());
           const rel = String(tc.args.path || ".");
           const depth = Math.min(4, Math.max(1, Number(tc.args.maxDepth || 3)));
           callbacks.onStep({ id: stepId, ts: Date.now(), kind: "tool", toolName: tc.name, title: `List files: ${rel}`, status: "running" });
-          const r = await runShell(`cd ${sq(ws)} && find ${sq(rel)} -maxdepth ${depth} -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/dist/*' 2>&1 | sort | head -n 200`, 15000);
+          const r = await runShell(`cd ${location} && find ${sq(rel)} -maxdepth ${depth} -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/dist/*' 2>&1 | sort | head -n 200`, 15000);
           toolResult = { exitCode: r.exitCode, files: clipOutput(r.stdout || r.stderr, 8000) };
           callbacks.onUpdateStep(stepId, { status: r.exitCode === 0 ? "ok" : "warn", exitCode: r.exitCode, detail: clipOutput(r.stdout || r.stderr, 2000) });
         } else if (tc.name === "search_code") {
+          const location = workspaceLocation(await resolveWorkspace());
           const q = String(tc.args.query || "");
           const rel = String(tc.args.path || ".");
           callbacks.onStep({ id: stepId, ts: Date.now(), kind: "tool", toolName: tc.name, title: `Search: "${q}" in ${rel}`, status: "running" });
-          const r = await runShell(`cd ${sq(ws)} && grep -rn --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist -E ${sq(q)} ${sq(rel)} 2>&1 | head -n 80`, 15000);
+          const r = await runShell(`cd ${location} && grep -rn --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist -E ${sq(q)} ${sq(rel)} 2>&1 | head -n 80`, 15000);
           toolResult = { exitCode: r.exitCode, matches: clipOutput(r.stdout || r.stderr || "(no matches)", 8000) };
           callbacks.onUpdateStep(stepId, { status: "ok", exitCode: r.exitCode, detail: clipOutput(r.stdout || "(no matches)", 2000) });
         } else if (tc.name === "read_file") {
+          const location = workspaceLocation(await resolveWorkspace());
           const p = String(tc.args.path || "");
           const s = Math.max(1, Number(tc.args.startLine || 1));
           const e = Math.min(s + 299, Math.max(s, Number(tc.args.endLine || s + 249)));
           callbacks.onStep({ id: stepId, ts: Date.now(), kind: "tool", toolName: tc.name, title: `Read ${p} (L${s}-${e})`, filePath: p, status: "running" });
-          const r = await runShell(`cd ${sq(ws)} && nl -ba ${sq(p)} 2>&1 | sed -n '${s},${e}p'`, 15000);
+          const r = await runShell(`cd ${location} && nl -ba ${sq(p)} 2>&1 | sed -n '${s},${e}p'`, 15000);
           toolResult = { exitCode: r.exitCode, path: p, range: `${s}-${e}`, content: clipOutput(r.stdout || r.stderr, 14000) };
           callbacks.onUpdateStep(stepId, { status: r.exitCode === 0 ? "ok" : "error", exitCode: r.exitCode, detail: clipOutput(r.stdout || r.stderr, 1500) });
         } else if (tc.name === "write_file" || tc.name === "patch_file") {
           const p = String(tc.args.path || "");
           callbacks.onStep({ id: stepId, ts: Date.now(), kind: "tool", toolName: tc.name, title: `${tc.name === "patch_file" ? "Patch" : "Write"} ${p}`, filePath: p, status: "waiting" });
 
-          const curRes = await runShell(`cd ${sq(ws)} && if [ -f ${sq(p)} ]; then cat ${sq(p)}; fi`, 15000);
-          const before = curRes.stdout || "";
+          const edit = await readAgentEdit(runShell, await resolveWorkspace(), p);
+          if (edit.workspace !== workspace) throw new Error("The original workspace path changed.");
+          const before = edit.content;
           let after = "";
 
           if (tc.name === "write_file") {
@@ -502,17 +483,12 @@ export async function runAutonomousAgent(params: {
               toolResult = { ok: false, rejected: true, error: "User rejected this file edit." };
               callbacks.onUpdateStep(stepId, { status: "warn", detail: "Rejected by user.", diff });
             } else {
-              await ensureSnapshot();
-              const b64 = toBase64Utf8(after);
-              const wr = await runShell(`cd ${sq(ws)} && mkdir -p "$(dirname ${sq(p)})" && printf '%s' ${sq(b64)} | base64 -d > ${sq(p)}`, 20000);
-              if (wr.exitCode === 0) {
-                editsMade++;
-                toolResult = { ok: true, path: p, bytes: after.length };
-                callbacks.onUpdateStep(stepId, { status: "ok", exitCode: 0, detail: `Saved ${p} (${after.length} chars)`, diff });
-              } else {
-                toolResult = { ok: false, exitCode: wr.exitCode, error: clipOutput(wr.stderr || wr.stdout, 2000) };
-                callbacks.onUpdateStep(stepId, { status: "error", exitCode: wr.exitCode, detail: toolResult.error });
-              }
+              checkpoint ??= await createAgentCheckpoint(runShell, edit.workspace);
+              if (!callbacks.onRollbackAvailable) throw new Error("Recovery storage is unavailable.");
+              await writeAgentEdit(runShell, checkpoint, edit, toBase64Utf8(after), callbacks.onRollbackAvailable);
+              editsMade++;
+              toolResult = { ok: true, path: p, bytes: after.length };
+              callbacks.onUpdateStep(stepId, { status: "ok", exitCode: 0, detail: `Saved ${p} (${after.length} chars)`, diff });
             }
           }
         } else if (tc.name === "run_command") {
@@ -537,8 +513,9 @@ export async function runAutonomousAgent(params: {
             toolResult = { ok: false, rejected: true, error: "User rejected command execution." };
             callbacks.onUpdateStep(stepId, { status: "warn", detail: `Rejected: ${rawCmd}` });
           } else {
+            const location = workspaceLocation(await resolveWorkspace());
             callbacks.onUpdateStep(stepId, { status: "running" });
-            const r = await runShell(`cd ${sq(ws)} && ${rawCmd}`, timeoutSec * 1000);
+            const r = await runShell(`cd ${location} && ${rawCmd}`, timeoutSec * 1000);
             const combined = clipOutput([r.stdout, r.stderr].filter(Boolean).join("\n"), 9000);
             toolResult = { exitCode: r.exitCode, stdout: clipOutput(r.stdout, 6000), stderr: clipOutput(r.stderr, 4000) };
             callbacks.onUpdateStep(stepId, { status: r.exitCode === 0 ? "ok" : "error", exitCode: r.exitCode, detail: combined || "(no output)" });

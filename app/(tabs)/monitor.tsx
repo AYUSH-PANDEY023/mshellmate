@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useIsActiveSession } from "@/utils/useIsActiveSession";
+import type { TerminalSession } from "@/types/ssh";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -112,9 +114,25 @@ function MicroSpark({ data, color, maxVal = 100 }: { data: number[]; color: stri
 }
 
 export default function MonitorScreen() {
-  const { sessions, activeSessionId } = useAppStore();
-  const active = sessions.find((s) => s.sessionId === activeSessionId && s.status === "connected") ?? null;
-  const sessionId = active?.sessionId ?? null;
+  const active = useAppStore((state) =>
+    state.sessions.find((session) => session.sessionId === state.activeSessionId && session.status === "connected")
+  );
+  const connectedCount = useAppStore((state) => state.sessions.filter((session) => session.status === "connected").length);
+  if (active) return <MonitorSession key={active.sessionId} active={active} showSwitcher={connectedCount > 1} />;
+  return (
+    <View style={st.emptyWrap}>
+      <SessionSwitcherBar />
+      <Text style={st.emptyTitle}>No active SSH session</Text>
+      <Text style={st.emptySub}>Connect to a host from the Hosts tab to stream live server metrics.</Text>
+    </View>
+  );
+}
+
+function MonitorSession({ active, showSwitcher }: { active: TerminalSession; showSwitcher: boolean }) {
+  const sessionId = active.sessionId;
+  const isCurrent = useIsActiveSession(sessionId);
+  const snapshotRequest = useRef(0);
+  const pm2Request = useRef(0);
 
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [cpuPct, setCpuPct] = useState<number[]>([]);
@@ -139,31 +157,23 @@ export default function MonitorScreen() {
   const tabRef = useRef<Tab>(tab);
   tabRef.current = tab;
 
-  useEffect(() => {
-    prevCpu.current = null;
-    prevNet.current = null;
-    setSnap(null);
-    setCpuHist([]);
-    setNetRxHist([]);
-    setPm2(null);
-    setPm2Log(null);
-    setAiNote(null);
-    setErr("");
-  }, [sessionId]);
-
   const loadPm2 = useCallback(async () => {
-    if (!sessionId) return;
+    if (!isCurrent()) return;
+    const request = ++pm2Request.current;
     try {
-      setPm2(await fetchPm2(sessionId));
+      const result = await fetchPm2(sessionId);
+      if (isCurrent() && request === pm2Request.current) setPm2(result);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      if (isCurrent() && request === pm2Request.current) setErr(e instanceof Error ? e.message : String(e));
     }
-  }, [sessionId]);
+  }, [sessionId, isCurrent]);
 
   const refresh = useCallback(async () => {
-    if (!sessionId) return;
+    if (!isCurrent()) return;
+    const request = ++snapshotRequest.current;
     try {
       const s = await fetchSnapshot(sessionId);
+      if (!isCurrent() || request !== snapshotRequest.current) return;
       const pct = prevCpu.current ? cpuPercents(prevCpu.current, s.cpu) : s.cpu.map(() => 0);
       prevCpu.current = s.cpu;
       const pn = prevNet.current;
@@ -185,13 +195,12 @@ export default function MonitorScreen() {
       setErr("");
       if (tabRef.current === "pm2") await loadPm2();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      if (isCurrent() && request === snapshotRequest.current) setErr(e instanceof Error ? e.message : String(e));
     }
-  }, [sessionId, loadPm2]);
+  }, [sessionId, loadPm2, isCurrent]);
 
   useFocusEffect(
     useCallback(() => {
-      if (!sessionId) return;
       let stop = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const loop = async () => {
@@ -232,8 +241,9 @@ export default function MonitorScreen() {
     .join(" · ");
 
   const runPm2 = (app: Pm2App, action: "restart" | "stop" | "start") => {
-    if (!sessionId) return;
+    if (!isCurrent()) return;
     const go = async () => {
+      if (!isCurrent()) return;
       try {
         await pm2Action(sessionId, action, app.id);
         await loadPm2();
@@ -241,10 +251,11 @@ export default function MonitorScreen() {
         setErr(e instanceof Error ? e.message : String(e));
       }
     };
-    if (action === "stop") {
-      Alert.alert("Stop PM2 App", `Stop "${app.name}" (id ${app.id})?`, [
+    if (action !== "start") {
+      const verb = action === "stop" ? "Stop" : "Restart";
+      Alert.alert(`${verb} PM2 App`, `${verb} "${app.name}" (id ${app.id}) on ${active.label}?`, [
         { text: "Cancel", style: "cancel" },
-        { text: "Stop", style: "destructive", onPress: () => void go() },
+        { text: verb, style: "destructive", onPress: () => void go() },
       ]);
     } else {
       void go();
@@ -252,40 +263,42 @@ export default function MonitorScreen() {
   };
 
   const togglePm2Logs = async (app: Pm2App) => {
-    if (!sessionId) return;
+    if (!isCurrent()) return;
     if (pm2Log?.id === app.id) {
       setPm2Log(null);
       return;
     }
     try {
       const text = await pm2Logs(sessionId, app.id, 40);
-      setPm2Log({ id: app.id, text, expanded: false });
+      if (isCurrent()) setPm2Log({ id: app.id, text, expanded: false });
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
 
   const explainPm2Logs = async (app: Pm2App) => {
-    if (!sessionId) return;
+    if (!isCurrent()) return;
     setAiNote({ id: app.id, text: "", loading: true });
     try {
       const raw = pm2Log?.id === app.id ? pm2Log.text : await pm2Logs(sessionId, app.id, 40);
+      if (!isCurrent()) return;
       const safe = redactReportText(raw).slice(-2500);
       const res = await explainCommandWithGemini(`Analyze these PM2 logs for ${app.name} and give root cause + fix:\n${safe}`);
-      setAiNote({ id: app.id, text: res, loading: false });
+      if (isCurrent()) setAiNote({ id: app.id, text: res, loading: false });
     } catch (e) {
       setAiNote({ id: app.id, text: e instanceof Error ? e.message : String(e), loading: false });
     }
   };
 
   const confirmKill = (p: ProcInfo, sig: "TERM" | "KILL") => {
-    if (!sessionId) return;
-    Alert.alert(`Send SIG${sig}`, `Terminate ${p.name} (PID ${p.pid})?`, [
+    if (!isCurrent()) return;
+    Alert.alert(`Send SIG${sig}`, `Terminate ${p.name} (PID ${p.pid}) on ${active.label}?`, [
       { text: "Cancel", style: "cancel" },
       {
         text: `SIG${sig}`,
         style: "destructive",
         onPress: async () => {
+          if (!isCurrent()) return;
           try {
             await killProcess(sessionId, p.pid, sig === "KILL");
             await refresh();
@@ -296,15 +309,6 @@ export default function MonitorScreen() {
       },
     ]);
   };
-
-  if (!active || !sessionId) {
-    return (
-      <View style={st.emptyWrap}>
-        <Text style={st.emptyTitle}>No active SSH session</Text>
-        <Text style={st.emptySub}>Connect to a host from the Hosts tab to stream live server metrics.</Text>
-      </View>
-    );
-  }
 
   return (
     <ScrollView
@@ -322,7 +326,7 @@ export default function MonitorScreen() {
         />
       }
     >
-      {sessions.filter((x) => x.status === "connected").length > 1 ? <SessionSwitcherBar /> : null}
+      {showSwitcher ? <SessionSwitcherBar /> : null}
       {/* Compact single-row header */}
       <View style={st.topRow}>
         <View style={st.hostLeft}>

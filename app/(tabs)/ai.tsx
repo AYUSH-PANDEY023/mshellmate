@@ -12,11 +12,11 @@ import { AgentWorkspacePanel } from "@/components/AgentWorkspacePanel";
 import { BRANDING } from "@/constants/branding";
 import { useAppStore } from "@/store/useAppStore";
 import { SessionSwitcherBar } from "@/components/SessionSwitcherBar";
-import { useEditorStore } from "@/store/useEditorStore";
+import { useEditorStore, type OpenEditorFile } from "@/store/useEditorStore";
 
 export default function AiAndOpsScreen() {
-  const { activeSessionId, sessions, setHosts, setFlagSecure, flagSecure } = useAppStore();
-  const { openFile, autoBackup, setOpenFile, markSaved } = useEditorStore();
+  const { activeSessionId, sessions, hosts, setHosts, setFlagSecure, flagSecure } = useAppStore();
+  const { openFile, autoBackup, markSaved } = useEditorStore();
 
   const [tab, setTab] = useState<"agent" | "ai" | "pro" | "settings">("agent");
   const [model, setModel] = useState<GeminiModel>("gemini-2.5-flash");
@@ -27,12 +27,17 @@ export default function AiAndOpsScreen() {
   const [usage, setUsage] = useState<TokenUsage | null>(null);
   const [loading, setLoading] = useState(false);
   const [proposedCode, setProposedCode] = useState<string | null>(null);
+  const [proposalFile, setProposalFile] = useState<OpenEditorFile | null>(null);
   const [diffLines, setDiffLines] = useState<DiffLine[]>([]);
   const [apiKeyIn, setApiKeyIn] = useState("");
   const [sshCfgIn, setSshCfgIn] = useState("");
   const [bakPass, setBakPass] = useState("");
 
   const active = sessions.find((s) => s.sessionId === activeSessionId && s.status === "connected") ?? null;
+  const host = hosts.find((item) => item.id === active?.hostId);
+  const hostIdentity = active?.fingerprint && host
+    ? JSON.stringify([host.id, host.host, host.port, host.username, active.fingerprint])
+    : null;
 
   useEffect(() => {
     void SecureStorage.getSecret(SecureStorage.geminiApiKey()).then((k) => { if (k) setApiKeyIn(k); });
@@ -61,6 +66,7 @@ export default function AiAndOpsScreen() {
       if (!shellMode && openFile && codeMatch?.[1]) {
         const nextCode = codeMatch[1];
         setProposedCode(nextCode);
+        setProposalFile(openFile);
         setDiffLines(computeLineDiff(openFile.content, nextCode).slice(0, 120));
       }
     } catch (e: any) {
@@ -96,21 +102,28 @@ export default function AiAndOpsScreen() {
   };
 
   const applyDiff = async () => {
-    if (!openFile || proposedCode === null) return;
+    if (!proposalFile || proposedCode === null) return;
+    const file = useEditorStore.getState().openFile;
+    if (!file || file.sessionId !== proposalFile.sessionId || file.remotePath !== proposalFile.remotePath ||
+        file.openedRevision !== proposalFile.openedRevision || file.content !== proposalFile.content ||
+        useAppStore.getState().activeSessionId !== file.sessionId) {
+      Alert.alert("File Changed", "Reopen the original file on the original host and generate a fresh diff.");
+      return;
+    }
     try {
       const res = await saveRemoteFileWithSafety({
-        sessionId: openFile.sessionId,
-        remotePath: openFile.remotePath,
+        sessionId: file.sessionId,
+        remotePath: file.remotePath,
         content: proposedCode,
-        openedMtime: openFile.openedMtime,
+        openedRevision: file.openedRevision,
         autoBackup,
         forceOverwrite: false,
       });
-      setOpenFile({ ...openFile, content: proposedCode, openedMtime: res.mtime, dirty: false });
-      markSaved(res.mtime);
+      markSaved(file, res.revision, proposedCode);
       setProposedCode(null);
+      setProposalFile(null);
       setDiffLines([]);
-      Alert.alert("Applied", `Saved changes to ${openFile.remotePath}`);
+      Alert.alert("Applied", `Saved changes to ${file.remotePath}`);
     } catch (e: any) { Alert.alert("Apply Error", e?.message || "Failed"); }
   };
 
@@ -126,7 +139,7 @@ export default function AiAndOpsScreen() {
       </View>
 
       {tab === "agent" ? (
-        <AgentWorkspacePanel sessionId={active?.sessionId ?? null} hostLabel={active ? ((active as { label?: string; title?: string }).label || (active as { title?: string }).title || active.hostId) : undefined} />
+        <AgentWorkspacePanel sessionId={active?.sessionId ?? null} hostLabel={active?.label} hostIdentity={hostIdentity} />
       ) : null}
 
       {tab === "ai" ? (
@@ -171,7 +184,7 @@ export default function AiAndOpsScreen() {
 
           {diffLines.length > 0 ? (
             <View style={styles.diffBox}>
-              <Text style={styles.diffHdr}>Proposed Diff ({openFile?.remotePath})</Text>
+              <Text style={styles.diffHdr}>Proposed Diff ({proposalFile?.remotePath})</Text>
               {diffLines.map((l, idx) => (
                 <Text key={idx} style={[styles.diffLine, l.type === "add" && styles.diffAdd, l.type === "del" && styles.diffDel]}>
                   {l.type === "add" ? "+ " : l.type === "del" ? "- " : "  "}{l.text}
@@ -188,6 +201,7 @@ export default function AiAndOpsScreen() {
 
       {tab === "pro" ? (
         <DevOpsSuitePanel
+          key={active?.sessionId ?? "offline"}
           sessionId={active?.sessionId ?? null}
           onExplainWithGemini={(errTxt) => {
             setPrompt(errTxt);

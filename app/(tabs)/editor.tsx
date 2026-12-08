@@ -3,10 +3,12 @@ import { Alert, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { CodeMirrorWebView, type CodeMirrorHandle } from "@/components/CodeMirrorWebView";
 import { detectCodeMirrorMode, openRemoteFileForEdit, RemoteConflictError, saveRemoteFileWithSafety } from "@/services/editorService";
 import { useEditorStore } from "@/store/useEditorStore";
+import { useAppStore } from "@/store/useAppStore";
 
 export default function EditorScreen() {
   const { openFile, autoBackup, setOpenFile, updateContent, setSelectedText, toggleAutoBackup, markSaved } = useEditorStore();
   const [saving, setSaving] = useState(false);
+  const hostLabel = useAppStore((state) => state.sessions.find((session) => session.sessionId === openFile?.sessionId)?.label);
   const cmRef = useRef<CodeMirrorHandle>(null);
 
   if (!openFile) {
@@ -18,27 +20,35 @@ export default function EditorScreen() {
   }
 
   const handleSave = async (forceOverwrite = false) => {
+    const currentFile = useEditorStore.getState().openFile;
+    if (!currentFile || currentFile.sessionId !== openFile.sessionId || currentFile.remotePath !== openFile.remotePath ||
+        currentFile.openedRevision !== openFile.openedRevision || currentFile.content !== openFile.content) return;
     setSaving(true);
     try {
       const res = await saveRemoteFileWithSafety({
         sessionId: openFile.sessionId,
         remotePath: openFile.remotePath,
         content: openFile.content,
-        openedMtime: openFile.openedMtime,
+        openedRevision: openFile.openedRevision,
         autoBackup,
         forceOverwrite,
       });
-      markSaved(res.mtime);
-      Alert.alert("Saved", `${openFile.remotePath}${autoBackup ? "\n(.bak backup created)" : ""}`);
+      markSaved(openFile, res.revision);
+      Alert.alert("Saved", `${openFile.remotePath}${res.backupCreated ? "\n(.bak backup created)" : ""}`);
     } catch (e: any) {
       if (e instanceof RemoteConflictError) {
-        Alert.alert("Remote File Changed!", "This file was modified on the server after you opened it.", [
+        Alert.alert("Remote File Changed", `${openFile.remotePath} on ${hostLabel || "the original host"} changed after it was opened.`, [
           {
             text: "Reload Remote",
             onPress: async () => {
-              const fresh = await openRemoteFileForEdit(openFile.sessionId, openFile.remotePath);
-              setOpenFile({ ...openFile, content: fresh.content, openedMtime: fresh.mtime, dirty: false });
-              cmRef.current?.setCode(fresh.content);
+              try {
+                const fresh = await openRemoteFileForEdit(openFile.sessionId, openFile.remotePath);
+                if (useEditorStore.getState().openFile !== openFile) return;
+                setOpenFile({ ...openFile, content: fresh.content, openedRevision: fresh.revision, dirty: false });
+                cmRef.current?.setCode(fresh.content);
+              } catch (error) {
+                Alert.alert("Reload Failed", error instanceof Error ? error.message : String(error));
+              }
             },
           },
           { text: "Overwrite Anyway", style: "destructive", onPress: () => void handleSave(true) },
@@ -56,7 +66,7 @@ export default function EditorScreen() {
     <View style={styles.root}>
       <View style={styles.header}>
         <Text numberOfLines={1} style={styles.path}>
-          {openFile.dirty ? "● " : ""}{openFile.remotePath}
+          {openFile.dirty ? "● " : ""}{hostLabel ? hostLabel + " · " : ""}{openFile.remotePath}
         </Text>
         <TouchableOpacity style={styles.bakBtn} onPress={toggleAutoBackup}>
           <Text style={styles.btnTxt}>{autoBackup ? ".bak ON" : ".bak OFF"}</Text>

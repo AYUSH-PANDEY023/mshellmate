@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useIsActiveSession } from "@/utils/useIsActiveSession";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -40,6 +41,7 @@ import { SessionSwitcherBar } from "@/components/SessionSwitcherBar";
 import { useAppStore } from "@/store/useAppStore";
 import { useSftpStore } from "@/store/useSftpStore";
 import { useEditorStore } from "@/store/useEditorStore";
+import type { TerminalSession } from "@/types/ssh";
 import type { LocalEntry, RemoteEntry } from "@/types/sftp";
 
 type CategoryFilter = "all" | "folders" | "code" | "archives" | "media" | "recent";
@@ -90,18 +92,33 @@ function entryIcon(item: RemoteEntry): { name: keyof typeof Ionicons.glyphMap; c
 }
 
 export default function SftpScreen() {
+  const active = useAppStore((state) =>
+    state.sessions.find((session) => session.sessionId === state.activeSessionId && session.status === "connected")
+  );
+  if (active) return <SftpSession key={active.sessionId} activeSession={active} />;
+  return (
+    <View style={st.emptyWrap}>
+      <SessionSwitcherBar />
+      <Ionicons name="folder-open-outline" size={38} color={C.dim} />
+      <Text style={st.emptyTitle}>No active SSH session</Text>
+      <Text style={st.emptySub}>Connect to a host from the Hosts tab to browse & edit server files.</Text>
+    </View>
+  );
+}
+
+function SftpSession({ activeSession }: { activeSession: TerminalSession }) {
   const router = useRouter();
   const setOpenFile = useEditorStore((s) => s.setOpenFile);
-  const { activeSessionId, sessions } = useAppStore();
+  const [listing, setListing] = useState<{ cwd: string; entries: RemoteEntry[] }>({ cwd: "", entries: [] });
+  const { cwd, entries } = listing;
+  const isCurrent = useIsActiveSession(activeSession.sessionId);
+  const requestRef = useRef(0);
   const {
-    cwd,
-    entries,
     viewMode,
     showHidden,
     sortBy,
     dualPane,
     transfers,
-    setListing,
     setViewMode,
     toggleHidden,
     cycleSort,
@@ -128,21 +145,25 @@ export default function SftpScreen() {
   const [promptState, setPromptState] = useState<{ title: string; initial: string; onConfirm: (v: string) => Promise<void> } | null>(null);
   const [promptVal, setPromptVal] = useState("");
 
-  const activeSession = sessions.find((s) => s.sessionId === activeSessionId && s.status === "connected") ?? null;
-
   const loadRemote = async (targetPath = cwd) => {
-    if (!activeSession) return;
+    if (!isCurrent()) return;
+    const request = ++requestRef.current;
+    const isLatest = () => isCurrent() && requestRef.current === request;
     setLoading(true);
     try {
       const res = await listRemoteDir(activeSession.sessionId, targetPath);
-      setListing(res.cwd, res.entries);
+      if (!isLatest()) return;
+      setListing(res);
       setSelectedPaths([]);
-      void fetchStorageUsage(activeSession.sessionId, res.cwd).then(setStorage);
+      void fetchStorageUsage(activeSession.sessionId, res.cwd).then((usage) => {
+        if (isLatest()) setStorage(usage);
+      });
     } catch (e: unknown) {
+      if (!isLatest()) return;
       const msg = e instanceof Error ? e.message : "Failed to list directory";
       Alert.alert("SFTP Error", msg);
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   };
 
@@ -161,8 +182,8 @@ export default function SftpScreen() {
   };
 
   useEffect(() => {
-    if (activeSession) void loadRemote("");
-  }, [activeSession?.sessionId]);
+    void loadRemote("");
+  }, [activeSession.sessionId]);
 
   useEffect(() => {
     if (dualPane) void loadLocal();
@@ -227,21 +248,22 @@ export default function SftpScreen() {
   };
 
   const openInTerminal = (dirPath: string) => {
-    if (!activeSession) return;
+    if (!isCurrent()) return;
     writeShell(activeSession.sessionId, `cd ${shQuote(dirPath)}\n`);
     router.push("/terminal");
   };
 
   const openInQuickEdit = async (item: RemoteEntry) => {
-    if (!activeSession) return;
+    if (!isCurrent()) return;
     try {
       setLoading(true);
       const res = await readRemoteText(activeSession.sessionId, item.path);
+      if (!isCurrent()) return;
       setOpenFile({
         sessionId: activeSession.sessionId,
         remotePath: item.path,
         content: res.content,
-        openedMtime: res.mtime,
+        openedRevision: res.revision,
         dirty: false,
         selectedText: "",
       });
@@ -254,7 +276,7 @@ export default function SftpScreen() {
   };
 
   const handlePasteHere = async () => {
-    if (!activeSession || !clipboard || clipboard.items.length === 0) return;
+    if (!isCurrent() || !clipboard || clipboard.items.length === 0) return;
     setLoading(true);
     try {
       for (const item of clipboard.items) {
@@ -276,14 +298,15 @@ export default function SftpScreen() {
   };
 
   const handleDeleteItems = (items: RemoteEntry[]) => {
-    if (!activeSession || items.length === 0) return;
+    if (!isCurrent() || items.length === 0) return;
     const label = items.length === 1 ? items[0]?.name : `${items.length} items`;
-    Alert.alert("Delete", `Permanently delete ${label}?`, [
+    Alert.alert("Delete", `Permanently delete ${label} on ${activeSession.label}?`, [
       { text: "Cancel", style: "cancel" },
       {
         text: "Delete",
         style: "destructive",
         onPress: async () => {
+          if (!isCurrent()) return;
           setLoading(true);
           try {
             for (const it of items) await deleteRemoteEntry(activeSession.sessionId, it.path, it.isDir);
@@ -299,11 +322,12 @@ export default function SftpScreen() {
   };
 
   const handleUpload = async () => {
-    if (!activeSession) return;
+    if (!isCurrent()) return;
     setFabOpen(false);
     const picked = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
-    if (picked.canceled || !picked.assets?.length) return;
+    if (!isCurrent() || picked.canceled || !picked.assets?.length) return;
     for (const asset of picked.assets) {
+      if (!isCurrent()) break;
       const txId = `up_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const remotePath = `${cwd === "/" ? "" : cwd}/${asset.name}`;
       addTransfer({
@@ -327,9 +351,9 @@ export default function SftpScreen() {
   };
 
   const runSaveToPhone = async (item: RemoteEntry) => {
-    if (!activeSession) return;
+    if (!isCurrent()) return;
     const perm = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
-    if (!perm.granted) return;
+    if (!isCurrent() || !perm.granted) return;
     const transferId = `tx_${Date.now()}`;
     const tempPath = `${FileSystem.cacheDirectory}${item.name}`;
     addTransfer({
@@ -360,7 +384,7 @@ export default function SftpScreen() {
   };
 
   const runShareFile = async (item: RemoteEntry) => {
-    if (!activeSession) return;
+    if (!isCurrent()) return;
     const txId = `dl_${Date.now()}`;
     const localPath = `${FileSystem.cacheDirectory}${item.name}`;
     addTransfer({
@@ -385,19 +409,8 @@ export default function SftpScreen() {
 
   const openPrompt = (title: string, initial: string, onConfirm: (v: string) => Promise<void>) => {
     setPromptVal(initial);
-    setPromptState({ title, initial, onConfirm });
+    setPromptState({ title: `${title} on ${activeSession.label}`, initial, onConfirm });
   };
-
-  if (!activeSession) {
-    return (
-      <View style={st.emptyWrap}>
-        <SessionSwitcherBar />
-        <Ionicons name="folder-open-outline" size={38} color={C.dim} />
-        <Text style={st.emptyTitle}>No active SSH session</Text>
-        <Text style={st.emptySub}>Connect to a host from the Hosts tab to browse & edit server files.</Text>
-      </View>
-    );
-  }
 
   return (
     <View style={st.root}>
@@ -407,7 +420,7 @@ export default function SftpScreen() {
       <View style={st.headerBar}>
         <View style={{ flex: 1 }}>
           <Text style={st.headerSub}>
-            {storage ? `Storage: ${storage.usedGb} / ${storage.totalGb} GB (${storage.pct}% used)` : `Connected: ${activeSession.label}`}
+            {activeSession.label}{storage ? ` · ${storage.usedGb} / ${storage.totalGb} GB (${storage.pct}% used)` : ""}
           </Text>
         </View>
         <View style={st.iconGroup}>
@@ -986,7 +999,7 @@ export default function SftpScreen() {
               <TouchableOpacity
                 style={[st.selBtn, { flex: 1, paddingVertical: 10, backgroundColor: C.accent, borderColor: C.accent }]}
                 onPress={async () => {
-                  if (!promptState) return;
+                  if (!isCurrent() || !promptState) return;
                   const fn = promptState.onConfirm;
                   const val = promptVal;
                   setPromptState(null);

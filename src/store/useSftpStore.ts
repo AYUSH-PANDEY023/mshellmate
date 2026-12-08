@@ -1,15 +1,12 @@
 import { create } from "zustand";
-import type { RemoteEntry, TransferTask } from "@/types/sftp";
+import type { TransferTask } from "@/types/sftp";
 
 interface SftpState {
-  cwd: string;
-  entries: RemoteEntry[];
   viewMode: "list" | "grid";
   showHidden: boolean;
   sortBy: "name" | "size" | "mtime";
   dualPane: boolean;
   transfers: TransferTask[];
-  setListing: (cwd: string, entries: RemoteEntry[]) => void;
   setViewMode: (m: "list" | "grid") => void;
   toggleHidden: () => void;
   cycleSort: () => void;
@@ -19,14 +16,11 @@ interface SftpState {
 }
 
 export const useSftpStore = create<SftpState>((set) => ({
-  cwd: "",
-  entries: [],
   viewMode: "list",
   showHidden: false,
   sortBy: "name",
   dualPane: false,
   transfers: [],
-  setListing: (cwd, entries) => set({ cwd, entries }),
   setViewMode: (viewMode) => set({ viewMode }),
   toggleHidden: () => set((s) => ({ showHidden: !s.showHidden })),
   cycleSort: () =>
