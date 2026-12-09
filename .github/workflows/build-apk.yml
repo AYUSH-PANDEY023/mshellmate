@@ -86,7 +86,7 @@ jobs:
           sha256sum MshellMate.apk > MshellMate.apk.sha256
           cat MshellMate.apk.sha256
       - name: Publish Private Backup Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v1.1.${{ github.run_number }}
           name: MshellMate v1.1.${{ github.run_number }}
@@ -108,7 +108,7 @@ jobs:
           fi
       - name: Publish Public APK Release (mshellmate-releases)
         if: steps.pub.outputs.ok == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           repository: AYUSH-PANDEY023/mshellmate-releases
           token: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
