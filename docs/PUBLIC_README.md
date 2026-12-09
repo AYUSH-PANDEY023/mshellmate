@@ -6,7 +6,7 @@
 
 <a href="https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases/latest"><img src="https://img.shields.io/github/v/release/AYUSH-PANDEY023/mshellmate-releases?style=for-the-badge&color=7C3AED&label=Latest%20APK" alt="Latest APK" /></a>
 <a href="https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases"><img src="https://img.shields.io/github/downloads/AYUSH-PANDEY023/mshellmate-releases/total?style=for-the-badge&color=22C55E" alt="Downloads" /></a>
-<a href="https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases/latest"><img src="https://img.shields.io/badge/Android-arm64--v8a-18181B?style=for-the-badge&logo=android&logoColor=22C55E" alt="Android arm64-v8a" /></a>
+<a href="https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases/latest"><img src="https://img.shields.io/badge/Android-7.0%2B-18181B?style=for-the-badge&logo=android&logoColor=22C55E" alt="Android 7.0 or later" /></a>
 <a href="https://github.com/AYUSH-PANDEY023"><img src="https://img.shields.io/badge/Distribution-Free%20APK%20%E2%80%A2%20Closed%20Source-18181B?style=for-the-badge" alt="Closed Source" /></a>
 
 <br />
@@ -33,6 +33,8 @@
 ---
 
 ## Quick Install (Android)
+
+The universal APK requires Android 7.0 (API 24) or later and includes 32-bit and 64-bit ARM and x86 builds. On-device Ubuntu requires ARM64.
 
 1. Open the **[Latest Release](https://github.com/AYUSH-PANDEY023/mshellmate-releases/releases/latest)** and download **`MshellMate.apk`**.
 2. Tap the downloaded APK and allow **"Install from unknown sources"** if prompted.

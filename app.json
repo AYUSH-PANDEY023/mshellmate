@@ -40,6 +40,8 @@
         "expo-build-properties",
         {
           "android": {
+            "kotlinVersion": "1.9.25",
+            "useLegacyPackaging": true,
             "enableProguardInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
             "extraProguardRules": "-keep class com.jcraft.jsch.** { *; }\n-keep class org.bouncycastle.** { *; }\n-keep class com.ayushpandey.shellmate.ssh.** { *; }\n-dontwarn org.ietf.jgss.**\n-dontwarn org.newsclub.net.unix.**\n-dontwarn org.slf4j.**\n-dontwarn org.apache.logging.log4j.**\n-dontwarn com.sun.jna.**\n-dontwarn com.jcraft.jzlib.**\n-dontwarn javax.naming.**\n-dontwarn javax.security.auth.**\n-dontwarn java.lang.management.**\n-dontwarn org.bouncycastle.**"

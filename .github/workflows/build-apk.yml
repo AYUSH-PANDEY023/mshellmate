@@ -10,6 +10,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      APK_ABIS: armeabi-v7a,arm64-v8a,x86,x86_64
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -58,13 +60,29 @@ jobs:
           patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libproot.so" || true
           test -s "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libproot.so"
           ls -lh "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/"
-      - name: Build Standalone Release APK
+      - name: Build Universal Release APK
         working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
-      - name: Prepare MshellMate.apk & SHA256
+        run: chmod +x gradlew && ./gradlew assembleRelease -PreactNativeArchitectures="$APK_ABIS"
+      - name: Verify Universal APK & Generate SHA256
+        shell: bash
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk MshellMate.apk
-          unzip -l MshellMate.apk | grep -E "libproot\.so|libtalloc\.so"
+          apk_entries=$(unzip -Z1 MshellMate.apk)
+          IFS=, read -ra abis <<< "$APK_ABIS"
+          for abi in "${abis[@]}"; do
+            for library in libreactnative.so libhermes.so; do
+              entry="lib/$abi/$library"
+              if ! grep -Fxq "$entry" <<< "$apk_entries"; then
+                echo "::error::APK is missing $entry"
+                exit 1
+              fi
+            done
+          done
+          grep -Fxq "lib/arm64-v8a/libproot.so" <<< "$apk_entries"
+          grep -Fxq "lib/arm64-v8a/libtalloc.so" <<< "$apk_entries"
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          badging=$("$aapt" dump badging MshellMate.apk)
+          grep -Fx "sdkVersion:'24'" <<< "$badging"
           sha256sum MshellMate.apk > MshellMate.apk.sha256
           cat MshellMate.apk.sha256
       - name: Publish Private Backup Release
@@ -75,7 +93,7 @@ jobs:
           files: |
             MshellMate.apk
             MshellMate.apk.sha256
-          body: "MshellMate Standalone Android APK — Private Build #${{ github.run_number }}"
+          body: "MshellMate Universal APK for Android 7.0+ — Private Build #${{ github.run_number }}"
       - name: Check Public Release Token
         id: pub
         env:
@@ -101,7 +119,9 @@ jobs:
             MshellMate.apk
             MshellMate.apk.sha256
           body: |
-            ## MshellMate v1.1.${{ github.run_number }} (Android arm64-v8a)
+            ## MshellMate v1.1.${{ github.run_number }} (Universal Android APK)
+
+            **MshellMate.apk** includes armeabi-v7a, arm64-v8a, x86, and x86_64 and requires Android 7.0 (API 24) or later. On-device Ubuntu requires ARM64.
 
             - **Autonomous VPS Coding Agent**: Google Gemini & OpenAI/Codex tool loop over live SSH with self-healing build/test retries, inline diff approval, SQLite session history, and 1-tap Git rollback.
             - **Security & Hardening**: Android Keystore vault, biometric lock, secret redaction, and destructive command guard.
