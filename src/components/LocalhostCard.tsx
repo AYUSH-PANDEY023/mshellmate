@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,6 +14,9 @@ import {
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { TerminalWebView } from "@/components/TerminalWebView";
+import { useAppStore } from "@/store/useAppStore";
 import {
   deleteLocalPath,
   DEV_STACK_SETUP_CMD,
@@ -35,6 +40,9 @@ import { startKeepAliveService } from "@/services/opsManagerService";
 const LOCAL_SESSION_ID = "localhost_main";
 
 export function LocalhostCard() {
+  const insets = useSafeAreaInsets();
+  const { fontSize, setFontSize, theme, fontFamily, keywordRules } = useAppStore();
+
   const [status, setStatus] = useState<LocalhostStatus | null>(null);
   const [installing, setInstalling] = useState(false);
   const [progressMsg, setProgressMsg] = useState("");
@@ -43,9 +51,12 @@ export function LocalhostCard() {
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [wsTab, setWsTab] = useState<"terminal" | "files">("terminal");
   const [shellRunning, setShellRunning] = useState(false);
-  const [output, setOutput] = useState("");
-  const [cmdInput, setCmdInput] = useState("");
-  const scrollRef = useRef<ScrollView | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  // Lossless chunk streaming into TerminalWebView (prevents React deduplicating identical keystrokes)
+  const [streamChunk, setStreamChunk] = useState<string | null>(null);
+  const pendingBufRef = useRef<string>("");
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Local File Browser & Editor State
   const [cwd, setCwd] = useState("/root");
@@ -55,6 +66,24 @@ export function LocalhostCard() {
   const [editingText, setEditingText] = useState("");
   const [newItemMode, setNewItemMode] = useState<"file" | "folder" | null>(null);
   const [newItemName, setNewItemName] = useState("");
+
+  const pushToTerminal = (data: string) => {
+    if (!data) return;
+    pendingBufRef.current += data;
+    if (flushTimerRef.current) return;
+    flushTimerRef.current = setTimeout(() => {
+      flushTimerRef.current = null;
+      const chunk = pendingBufRef.current;
+      pendingBufRef.current = "";
+      if (chunk) {
+        setStreamChunk(chunk);
+        // Reset to null on next tick so subsequent identical single-char echoes always trigger xterm write
+        setTimeout(() => {
+          setStreamChunk((curr) => (curr === chunk ? null : curr));
+        }, 0);
+      }
+    }, 12);
+  };
 
   const refresh = async () => {
     const st = await getLocalhostStatus();
@@ -83,8 +112,7 @@ export function LocalhostCard() {
     });
     const dSub = localhostEmitter.addListener("ShellMate:LocalData", (ev: any) => {
       if (ev?.sessionId !== LOCAL_SESSION_ID) return;
-      setOutput((prev) => (prev + String(ev.data || "")).slice(-18000));
-      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 40);
+      pushToTerminal(String(ev.data || ""));
     });
     const cSub = localhostEmitter.addListener("ShellMate:LocalClose", (ev: any) => {
       if (ev?.sessionId !== LOCAL_SESSION_ID) return;
@@ -94,6 +122,7 @@ export function LocalhostCard() {
       pSub.remove();
       dSub.remove();
       cSub.remove();
+      if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
     };
   }, []);
 
@@ -112,6 +141,20 @@ export function LocalhostCard() {
     }
   };
 
+  const launchShell = async (initialCmd?: string) => {
+    try {
+      startKeepAliveService("Localhost Ubuntu");
+      await startLocalShell(LOCAL_SESSION_ID);
+      setShellRunning(true);
+      pushToTerminal("\x1b[1;35m● MshellMate Localhost\x1b[0m \x1b[90m(Ubuntu 24.04 ARM64 • Interactive PTY)\x1b[0m\r\n");
+      if (initialCmd) {
+        setTimeout(() => writeLocalShell(LOCAL_SESSION_ID, initialCmd + "\n"), 650);
+      }
+    } catch (e: any) {
+      Alert.alert("Localhost Shell Error", e?.message || "Failed to start local Ubuntu shell.");
+    }
+  };
+
   const openWorkspace = async (tab: "terminal" | "files" = "terminal", initialCmd?: string) => {
     setWsTab(tab);
     setWorkspaceOpen(true);
@@ -120,27 +163,21 @@ export function LocalhostCard() {
       return;
     }
     if (!shellRunning) {
-      try {
-        startKeepAliveService("Localhost Ubuntu");
-        await startLocalShell(LOCAL_SESSION_ID);
-        setShellRunning(true);
-        setOutput("Connected to MshellMate Localhost (Ubuntu 24.04 ARM64 glibc)\n");
-        if (initialCmd) {
-          setTimeout(() => writeLocalShell(LOCAL_SESSION_ID, initialCmd + "\n"), 600);
-        }
-      } catch (e: any) {
-        Alert.alert("Localhost Shell Error", e?.message || "Failed to start local Ubuntu shell.");
-      }
+      await launchShell(initialCmd);
     } else if (initialCmd) {
       writeLocalShell(LOCAL_SESSION_ID, initialCmd + "\n");
     }
   };
 
-  const sendCommand = () => {
-    const c = cmdInput.trim();
-    if (!c) return;
-    writeLocalShell(LOCAL_SESSION_ID, c + "\n");
-    setCmdInput("");
+  const handleRestartShell = async () => {
+    try {
+      await stopLocalShell(LOCAL_SESSION_ID);
+    } catch {
+      // ignore if already stopped
+    }
+    setShellRunning(false);
+    pushToTerminal("\r\n\x1b[36m↻ Restarting Ubuntu shell...\x1b[0m\r\n");
+    await launchShell();
   };
 
   const handleOpenFile = async (entry: LocalFileEntry) => {
@@ -224,7 +261,7 @@ export function LocalhostCard() {
         onPress: async () => {
           await resetLocalhost();
           setShellRunning(false);
-          setOutput("");
+          setStreamChunk(null);
           await refresh();
         },
       },
@@ -251,7 +288,7 @@ export function LocalhostCard() {
           <Ionicons name="phone-portrait-outline" size={18} color="#7C3AED" />
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>Localhost (On-Device Linux)</Text>
-            <Text style={styles.sub}>Ubuntu ARM64 • Files & Editor • Node 22 • Python • Canvas • Sharp</Text>
+            <Text style={styles.sub}>Ubuntu ARM64 • Full PTY Terminal • Files • Node • Python</Text>
           </View>
         </View>
         <View style={[styles.badge, { borderColor: badgeColor }]}>
@@ -299,20 +336,28 @@ export function LocalhostCard() {
         </View>
       )}
 
-      {/* Full Localhost Workspace Modal (Terminal + Files + Code Editor) */}
+      {/* Full Localhost Workspace Modal (xterm.js Terminal + Files + Code Editor) */}
       <Modal visible={workspaceOpen} animationType="slide" onRequestClose={() => setWorkspaceOpen(false)}>
-        <View style={styles.modalRoot}>
+        <KeyboardAvoidingView
+          style={[styles.modalRoot, { paddingTop: Math.max(insets.top, 8), paddingBottom: Math.max(insets.bottom, 4) }]}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+        >
           <View style={styles.modalHdr}>
-            <View style={styles.titleRow}>
+            <View style={[styles.titleRow, { flex: 1 }]}>
               <Ionicons name="cube-outline" size={18} color="#7C3AED" />
-              <Text style={styles.title}>Localhost — Ubuntu ARM64</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.title} numberOfLines={1}>Localhost — Ubuntu</Text>
+                <Text style={styles.hdrSub} numberOfLines={1}>
+                  {shellRunning ? "● PTY Connected" : "○ Stopped"}
+                </Text>
+              </View>
             </View>
-            <View style={{ flexDirection: "row", gap: 8 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <TouchableOpacity
                 style={[styles.tabPill, wsTab === "terminal" && styles.tabPillOn]}
                 onPress={() => void openWorkspace("terminal")}
               >
-                <Text style={styles.btnTxt}>Terminal</Text>
+                <Text style={styles.btnTxt}>Term</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.tabPill, wsTab === "files" && styles.tabPillOn]}
@@ -320,6 +365,16 @@ export function LocalhostCard() {
               >
                 <Text style={styles.btnTxt}>Files</Text>
               </TouchableOpacity>
+              {wsTab === "terminal" ? (
+                <>
+                  <TouchableOpacity style={styles.iconBtn} onPress={() => setSearchOpen((v) => !v)}>
+                    <Ionicons name="search-outline" size={16} color={searchOpen ? "#A855F7" : "#CBD5E1"} />
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.iconBtn} onPress={() => void handleRestartShell()}>
+                    <Ionicons name="refresh-outline" size={16} color="#22C55E" />
+                  </TouchableOpacity>
+                </>
+              ) : null}
               <TouchableOpacity style={styles.iconBtn} onPress={() => { setWorkspaceOpen(false); void refresh(); }}>
                 <Ionicons name="close-outline" size={18} color="#FFF" />
               </TouchableOpacity>
@@ -327,32 +382,30 @@ export function LocalhostCard() {
           </View>
 
           {wsTab === "terminal" ? (
-            <>
-              <ScrollView ref={scrollRef} style={styles.consoleBox} contentContainerStyle={{ padding: 10 }}>
-                <Text style={styles.consoleTxt} selectable>{output || "Starting Ubuntu shell..."}</Text>
-              </ScrollView>
-              <View style={styles.inputBar}>
-                <TextInput
-                  value={cmdInput}
-                  onChangeText={setCmdInput}
-                  onSubmitEditing={sendCommand}
-                  placeholder="bash command (node, python3, git, pm2...)"
-                  placeholderTextColor="#64748B"
-                  style={styles.cmdInp}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <TouchableOpacity style={styles.sendBtn} onPress={sendCommand}>
-                  <Ionicons name="return-down-back-outline" size={18} color="#FFF" />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.iconBtn, { borderColor: "#EF4444" }]}
-                  onPress={async () => { await stopLocalShell(LOCAL_SESSION_ID); setShellRunning(false); }}
-                >
-                  <Ionicons name="stop-outline" size={16} color="#EF4444" />
-                </TouchableOpacity>
-              </View>
-            </>
+            <View style={{ flex: 1 }}>
+              <TerminalWebView
+                sessionId={LOCAL_SESSION_ID}
+                incomingData={streamChunk}
+                fontSize={fontSize}
+                fontFamily={fontFamily}
+                theme={theme}
+                keywordRules={keywordRules}
+                searchOpen={searchOpen}
+                onCloseSearch={() => setSearchOpen(false)}
+                onToggleSearch={() => setSearchOpen((v) => !v)}
+                onFontSizeChange={setFontSize}
+                onInput={(data) => {
+                  if (!shellRunning) {
+                    void launchShell();
+                    return;
+                  }
+                  writeLocalShell(LOCAL_SESSION_ID, data);
+                }}
+                onResize={() => {
+                  // FitAddon handles terminal viewport cleanly inside WebView
+                }}
+              />
+            </View>
           ) : editingPath ? (
             <View style={{ flex: 1, padding: 12 }}>
               <View style={styles.editorHdr}>
@@ -430,69 +483,163 @@ export function LocalhostCard() {
                     </Text>
                   ) : (
                     files.map((item) => (
-                      <View key={item.path} style={styles.fileRow}>
-                        <TouchableOpacity style={styles.fileMain} onPress={() => void handleOpenFile(item)}>
-                          <Ionicons
-                            name={item.isDir ? "folder-outline" : "document-text-outline"}
-                            size={18}
-                            color={item.isDir ? "#F59E0B" : "#C4B5FD"}
-                          />
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.fileName} numberOfLines={1}>{item.name}</Text>
-                            <Text style={styles.fileMeta}>{item.isDir ? "Folder" : `${(item.size / 1024).toFixed(1)} KB`}</Text>
-                          </View>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={styles.delBtn} onPress={() => handleDeleteEntry(item)}>
+                      <TouchableOpacity
+                        key={item.path}
+                        style={styles.fileRow}
+                        onPress={() => void handleOpenFile(item)}
+                        onLongPress={() => handleDeleteEntry(item)}
+                      >
+                        <Ionicons
+                          name={item.isDir ? "folder" : "document-text-outline"}
+                          size={18}
+                          color={item.isDir ? "#F59E0B" : "#A78BFA"}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.fileName} numberOfLines={1}>{item.name}</Text>
+                          <Text style={styles.sub}>
+                            {item.isDir ? "Folder" : `${(item.size / 1024).toFixed(1)} KB`}
+                          </Text>
+                        </View>
+                        <TouchableOpacity onPress={() => handleDeleteEntry(item)} style={{ padding: 6 }}>
                           <Ionicons name="trash-outline" size={15} color="#EF4444" />
                         </TouchableOpacity>
-                      </View>
+                      </TouchableOpacity>
                     ))
                   )}
                 </ScrollView>
               )}
             </View>
           )}
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: "#0B0B0F", borderRadius: 16, padding: 12, borderWidth: 1, borderColor: "#26203A", marginBottom: 12 },
-  topRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 10 },
-  titleRow: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
-  title: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+  card: {
+    backgroundColor: "#0B0B14",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "rgba(124,58,237,0.35)",
+    padding: 12,
+    marginBottom: 12,
+  },
+  topRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10 },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  title: { color: "#F8FAFC", fontWeight: "700", fontSize: 14 },
   sub: { color: "#94A3B8", fontSize: 11, marginTop: 2 },
-  badge: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3 },
-  badgeTxt: { fontSize: 11, fontWeight: "700" },
-  progWrap: { gap: 8 },
-  progTrack: { height: 7, backgroundColor: "#1E1E24", borderRadius: 999, overflow: "hidden" },
+  hdrSub: { color: "#22C55E", fontSize: 10, fontWeight: "600" },
+  badge: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  badgeTxt: { fontSize: 10, fontWeight: "700" },
+  btnRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  primaryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "#7C3AED",
+    borderRadius: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+  },
+  secondaryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "rgba(124,58,237,0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(124,58,237,0.4)",
+    borderRadius: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+  },
+  btnTxt: { color: "#FFF", fontWeight: "700", fontSize: 12 },
+  secTxt: { color: "#C4B5FD", fontWeight: "700", fontSize: 12 },
+  iconBtn: {
+    borderWidth: 1,
+    borderColor: "#1E1E30",
+    backgroundColor: "#11111D",
+    borderRadius: 9,
+    padding: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  progWrap: { gap: 6 },
+  progTrack: { height: 6, borderRadius: 99, backgroundColor: "#1E1E30", overflow: "hidden" },
   progFill: { height: "100%", backgroundColor: "#7C3AED" },
   progRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  progTxt: { color: "#CBD5E1", fontSize: 12 },
-  btnRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  primaryBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: "#7C3AED", minHeight: 44, borderRadius: 12, paddingHorizontal: 12 },
-  secondaryBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: "#141221", borderWidth: 1, borderColor: "#7C3AED", minHeight: 44, borderRadius: 12, paddingHorizontal: 10 },
-  btnTxt: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
-  secTxt: { color: "#C4B5FD", fontSize: 12, fontWeight: "700" },
-  iconBtn: { width: 40, height: 40, borderRadius: 10, backgroundColor: "#121218", borderWidth: 1, borderColor: "#262630", alignItems: "center", justifyContent: "center" },
-  tabPill: { paddingHorizontal: 12, height: 38, borderRadius: 10, backgroundColor: "#121218", borderWidth: 1, borderColor: "#262630", justifyContent: "center" },
+  progTxt: { color: "#CBD5E1", fontSize: 11, flex: 1 },
+  modalRoot: { flex: 1, backgroundColor: "#05050A" },
+  modalHdr: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderColor: "#1A1A2C",
+    backgroundColor: "#090912",
+    gap: 8,
+  },
+  tabPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#26263A",
+    backgroundColor: "#11111E",
+  },
   tabPillOn: { backgroundColor: "#7C3AED", borderColor: "#7C3AED" },
-  modalRoot: { flex: 1, backgroundColor: "#050507", paddingTop: 42 },
-  modalHdr: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 12, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: "#1E1E24" },
-  consoleBox: { flex: 1, backgroundColor: "#050507" },
-  consoleTxt: { color: "#E2E8F0", fontFamily: "monospace", fontSize: 12, lineHeight: 18 },
-  inputBar: { flexDirection: "row", alignItems: "center", gap: 8, padding: 10, borderTopWidth: 1, borderTopColor: "#1E1E24", backgroundColor: "#0B0B0F" },
-  cmdInp: { flex: 1, backgroundColor: "#050507", color: "#FFF", borderWidth: 1, borderColor: "#1E1E24", borderRadius: 10, paddingHorizontal: 12, height: 44, fontFamily: "monospace", fontSize: 13 },
-  sendBtn: { width: 44, height: 44, borderRadius: 10, backgroundColor: "#7C3AED", alignItems: "center", justifyContent: "center" },
-  fileBar: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 10 },
-  pathTxt: { flex: 1, color: "#E2E8F0", fontFamily: "monospace", fontSize: 12, fontWeight: "700" },
-  fileRow: { flexDirection: "row", alignItems: "center", backgroundColor: "#0B0B0F", borderRadius: 12, borderWidth: 1, borderColor: "#1E1E24", padding: 10, marginBottom: 8 },
-  fileMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },
-  fileName: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
-  fileMeta: { color: "#94A3B8", fontSize: 11, fontFamily: "monospace" },
-  delBtn: { padding: 8 },
-  editorHdr: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10 },
-  editorArea: { flex: 1, backgroundColor: "#0B0B0F", color: "#E2E8F0", borderRadius: 12, borderWidth: 1, borderColor: "#1E1E24", padding: 12, fontFamily: "monospace", fontSize: 12, lineHeight: 18 },
+  inputBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    padding: 10,
+    borderTopWidth: 1,
+    borderColor: "#1A1A2C",
+    backgroundColor: "#080810",
+  },
+  cmdInp: {
+    flex: 1,
+    backgroundColor: "#11111E",
+    borderWidth: 1,
+    borderColor: "#26263A",
+    borderRadius: 10,
+    color: "#F8FAFC",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 13,
+  },
+  sendBtn: {
+    backgroundColor: "#7C3AED",
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  fileBar: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 10 },
+  pathTxt: { flex: 1, color: "#E2E8F0", fontSize: 12, fontFamily: "monospace" },
+  fileRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderBottomWidth: 1,
+    borderColor: "#141422",
+  },
+  fileName: { color: "#F8FAFC", fontSize: 13, fontWeight: "600" },
+  editorHdr: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8 },
+  editorArea: {
+    flex: 1,
+    backgroundColor: "#0A0A14",
+    borderWidth: 1,
+    borderColor: "#1F1F33",
+    borderRadius: 10,
+    color: "#E2E8F0",
+    fontFamily: "monospace",
+    fontSize: 12,
+    padding: 10,
+  },
 });

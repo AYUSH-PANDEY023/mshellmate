@@ -54,6 +54,33 @@ export async function zipRemote(sessionId: string, targetPath: string, outZipPat
   if (res.exitCode !== 0) throw new Error(res.stderr || "zip failed (ensure zip is installed)");
 }
 
+function buildZipExtractCmd(qArch: string, qDest: string): string {
+  return [
+    `mkdir -p ${qDest} && (`,
+    `if command -v unzip >/dev/null 2>&1; then unzip -o ${qArch} -d ${qDest};`,
+    `elif command -v python3 >/dev/null 2>&1; then python3 -m zipfile -e ${qArch} ${qDest};`,
+    `elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf ${qArch} -C ${qDest};`,
+    `elif command -v 7z >/dev/null 2>&1; then 7z x -y -o${qDest} ${qArch};`,
+    `elif command -v busybox >/dev/null 2>&1; then busybox unzip -o ${qArch} -d ${qDest};`,
+    `elif command -v jar >/dev/null 2>&1; then (cd ${qDest} && jar xf ${qArch});`,
+    `else echo "No zip extractor found on server. Install unzip: sudo apt install -y unzip" >&2; exit 127; fi`,
+    `)`,
+  ].join(" ");
+}
+
+function buildZipListCmd(qArch: string): string {
+  return [
+    `(`,
+    `if command -v unzip >/dev/null 2>&1; then unzip -l ${qArch};`,
+    `elif command -v python3 >/dev/null 2>&1; then python3 -m zipfile -l ${qArch};`,
+    `elif command -v bsdtar >/dev/null 2>&1; then bsdtar -tf ${qArch};`,
+    `elif command -v 7z >/dev/null 2>&1; then 7z l ${qArch};`,
+    `elif command -v busybox >/dev/null 2>&1; then busybox unzip -l ${qArch};`,
+    `else echo "No zip listing tool found (install unzip or python3)" >&2; exit 127; fi`,
+    `) | head -n 120`,
+  ].join(" ");
+}
+
 export async function compressRemotePaths(
   sessionId: string,
   baseDir: string,
@@ -63,21 +90,30 @@ export async function compressRemotePaths(
 ): Promise<void> {
   if (names.length === 0) throw new Error("No items selected to compress");
   const quotedNames = names.map((n) => shQuote(n)).join(" ");
+  const qBase = shQuote(baseDir);
+  const qOut = shQuote(outArchivePath);
   let cmd = "";
   if (format === "zip") {
-    cmd = `cd ${shQuote(baseDir)} && zip -r ${shQuote(outArchivePath)} ${quotedNames}`;
+    cmd = [
+      `cd ${qBase} && (`,
+      `if command -v zip >/dev/null 2>&1; then zip -r ${qOut} ${quotedNames};`,
+      `elif command -v python3 >/dev/null 2>&1; then python3 -m zipfile -c ${qOut} ${quotedNames};`,
+      `elif command -v 7z >/dev/null 2>&1; then 7z a -tzip ${qOut} ${quotedNames};`,
+      `else echo "No zip tool found on server. Install zip: sudo apt install -y zip" >&2; exit 127; fi`,
+      `)`,
+    ].join(" ");
   } else if (format === "tar.gz") {
-    cmd = `cd ${shQuote(baseDir)} && tar -czf ${shQuote(outArchivePath)} ${quotedNames}`;
+    cmd = `cd ${qBase} && tar -czf ${qOut} ${quotedNames}`;
   } else {
-    cmd = `cd ${shQuote(baseDir)} && tar -cf ${shQuote(outArchivePath)} ${quotedNames}`;
+    cmd = `cd ${qBase} && tar -cf ${qOut} ${quotedNames}`;
   }
   const res = await execCommand(sessionId, cmd, 90000);
   if (res.exitCode !== 0) throw new Error(res.stderr || res.stdout || `Failed to create ${format} archive`);
 }
 
 export async function unzipRemote(sessionId: string, zipPath: string, destDir: string): Promise<void> {
-  const res = await execCommand(sessionId, `mkdir -p ${shQuote(destDir)} && unzip -o ${shQuote(zipPath)} -d ${shQuote(destDir)}`, 60000);
-  if (res.exitCode !== 0) throw new Error(res.stderr || "unzip failed (ensure unzip is installed)");
+  const res = await execCommand(sessionId, buildZipExtractCmd(shQuote(zipPath), shQuote(destDir)), 60000);
+  if (res.exitCode !== 0) throw new Error(res.stderr || res.stdout || "unzip failed (ensure unzip or python3 is installed)");
 }
 
 export async function extractRemoteArchive(sessionId: string, archivePath: string, destDir: string): Promise<void> {
@@ -86,7 +122,7 @@ export async function extractRemoteArchive(sessionId: string, archivePath: strin
   const qDest = shQuote(destDir);
   let cmd = "";
   if (lower.endsWith(".zip")) {
-    cmd = `mkdir -p ${qDest} && unzip -o ${qArch} -d ${qDest}`;
+    cmd = buildZipExtractCmd(qArch, qDest);
   } else if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) {
     cmd = `mkdir -p ${qDest} && tar -xzf ${qArch} -C ${qDest}`;
   } else if (lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2")) {
@@ -96,9 +132,9 @@ export async function extractRemoteArchive(sessionId: string, archivePath: strin
   } else if (lower.endsWith(".tar")) {
     cmd = `mkdir -p ${qDest} && tar -xf ${qArch} -C ${qDest}`;
   } else if (lower.endsWith(".7z")) {
-    cmd = `mkdir -p ${qDest} && 7z x -y -o${qDest} ${qArch}`;
+    cmd = `mkdir -p ${qDest} && (if command -v 7z >/dev/null 2>&1; then 7z x -y -o${qDest} ${qArch}; elif command -v 7za >/dev/null 2>&1; then 7za x -y -o${qDest} ${qArch}; elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf ${qArch} -C ${qDest}; else echo "Install p7zip-full: sudo apt install -y p7zip-full" >&2; exit 127; fi)`;
   } else if (lower.endsWith(".rar")) {
-    cmd = `mkdir -p ${qDest} && unrar x -o+ ${qArch} ${qDest}/`;
+    cmd = `mkdir -p ${qDest} && (if command -v unrar >/dev/null 2>&1; then unrar x -o+ ${qArch} ${qDest}/; elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf ${qArch} -C ${qDest}; elif command -v 7z >/dev/null 2>&1; then 7z x -y -o${qDest} ${qArch}; else echo "Install unrar: sudo apt install -y unrar" >&2; exit 127; fi)`;
   } else if (lower.endsWith(".gz")) {
     cmd = `gunzip -kf ${qArch}`;
   } else {
@@ -112,7 +148,7 @@ export async function listArchiveContents(sessionId: string, archivePath: string
   const lower = archivePath.toLowerCase();
   const qArch = shQuote(archivePath);
   let cmd = "";
-  if (lower.endsWith(".zip")) cmd = `unzip -l ${qArch} | head -n 120`;
+  if (lower.endsWith(".zip")) cmd = buildZipListCmd(qArch);
   else if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) cmd = `tar -tzf ${qArch} | head -n 120`;
   else if (lower.endsWith(".tar")) cmd = `tar -tf ${qArch} | head -n 120`;
   else if (lower.endsWith(".7z")) cmd = `7z l ${qArch} | head -n 120`;

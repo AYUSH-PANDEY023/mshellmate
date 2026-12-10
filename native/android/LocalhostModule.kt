@@ -71,13 +71,27 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
             "/usr/bin/env", "-i",
             "HOME=/root",
             "TERM=xterm-256color",
+            "COLORTERM=truecolor",
+            "COLUMNS=80",
+            "LINES=24",
             "LANG=C.UTF-8",
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         )
         if (command != null) {
             args.addAll(listOf("/bin/bash", "-lc", command))
         } else {
-            args.addAll(listOf("/bin/bash", "-l"))
+            val ptyBootstrap = """
+                export TERM=xterm-256color COLORTERM=truecolor
+                export PS1='\[\e[1;35m\]root@localhost\[\e[0m\]:\[\e[1;36m\]\w\[\e[0m\]\$ '
+                if command -v script >/dev/null 2>&1 && script -qefc "true" /dev/null >/dev/null 2>&1; then
+                  exec script -qefc "/bin/bash -il" /dev/null
+                elif command -v python3 >/dev/null 2>&1 && python3 -c "import pty, os; m, s = pty.openpty(); os.close(m); os.close(s)" >/dev/null 2>&1; then
+                  exec python3 -c "import pty; pty.spawn(['/bin/bash', '-il'])"
+                else
+                  exec /bin/bash -i
+                fi
+            """.trimIndent()
+            args.addAll(listOf("/bin/bash", "-c", ptyBootstrap))
         }
 
         val pb = ProcessBuilder(args)
@@ -429,6 +443,10 @@ class LocalhostModule(private val reactContext: ReactApplicationContext) :
                     } finally {
                         localProcs.remove(sessionId)
                         localWriters.remove(sessionId)
+                        emit("ShellMate:LocalData", Arguments.createMap().apply {
+                            putString("sessionId", sessionId)
+                            putString("data", "\r\n\u001B[33m[Localhost shell exited — tap Restart to reconnect]\u001B[0m\r\n")
+                        })
                         emit("ShellMate:LocalClose", Arguments.createMap().apply {
                             putString("sessionId", sessionId)
                         })
